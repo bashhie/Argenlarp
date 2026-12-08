@@ -304,6 +304,17 @@ impl<'a> Stand<'a> {
                     ..Default::default()
                 })
                 .unwrap();
+            // The test root enables both directly indexed heaps. D3D12
+            // requires both to be bound before setting that root signature,
+            // even though this program does not sample.
+            let samplers: ID3D12DescriptorHeap = d
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+                    NumDescriptors: 1,
+                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                    ..Default::default()
+                })
+                .unwrap();
             let step =
                 d.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
             let start = heap.GetCPUDescriptorHandleForHeapStart().ptr;
@@ -350,7 +361,7 @@ impl<'a> Stand<'a> {
                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 );
             }
-            list.SetDescriptorHeaps(&[Some(heap.clone())]);
+            list.SetDescriptorHeaps(&[Some(heap.clone()), Some(samplers.clone())]);
             list.SetComputeRootSignature(&root);
             list.SetComputeRoot32BitConstants(0, values.len() as u32, values.as_ptr().cast(), 0);
             list.SetComputeRootUnorderedAccessView(1, buffers[3].GetGPUVirtualAddress());
