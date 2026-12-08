@@ -145,9 +145,22 @@ struct Look {
     at: Option<Instant>,
     figures: Option<Figures>,
     heaps: u64,
+    /// Accepted reservations against exactly these figures, protected by LOOK.
+    placed: u64,
 }
 
-static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0 });
+static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0, placed: 0 });
+
+impl Look {
+    fn reserve(&mut self, bytes: u64) -> bool {
+        let Some(f) = self.figures else { return true };
+        let Some(next) = self.placed.checked_add(bytes) else { return false };
+        let Some(total) = f.used.checked_add(next) else { return false };
+        if total > f.budget / 10 * 8 { return false; }
+        self.placed = next;
+        true
+    }
+}
 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
@@ -155,14 +168,16 @@ static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, 
 /// or no host is made yet (the frame line's telemetry asks too, and must
 /// not make one).
 fn look() -> (Option<Figures>, u64) {
+    locked_look().map_or((None, 0), |l| (l.figures, l.heaps))
+}
+
+fn locked_look() -> Option<std::sync::MutexGuard<'static, Look>> {
     // Before the look is kept: a later caller with a host gets its own.
-    let Some(host) = crate::host::host_if_initialized() else {
-        return (None, 0);
-    };
+    let host = crate::host::host_if_initialized()?;
     let frame = crate::frame::current();
     let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
-        return (l.figures, l.heaps);
+        return Some(l);
     }
     let asked = ASKED.load(Relaxed);
     l.figures = host.video_memory().map(|[system, used, ..]| Figures {
@@ -171,13 +186,13 @@ fn look() -> (Option<Figures>, u64) {
         used,
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
-    PLACED_SINCE.store(0, Relaxed);
+    l.placed = 0;
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);
     if l.figures.is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
-    (l.figures, l.heaps)
+    Some(l)
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the
@@ -236,7 +251,7 @@ pub fn texture_drop_status() -> String {
 pub(crate) fn may_grow(bytes: u64) -> bool {
     let (Some(f), at_look) = look() else { return true };
     let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
-    f.used + grown + bytes <= f.target()
+    f.used.saturating_add(grown).saturating_add(bytes) <= f.target()
 }
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
@@ -246,12 +261,7 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// With no figures, it may. What was allowed since the frame's look is
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
-    let Some(f) = figures() else { return true };
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
-    if may {
-        PLACED_SINCE.fetch_add(bytes, Relaxed);
-    }
-    may
+    locked_look().is_none_or(|mut look| look.reserve(bytes))
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -281,9 +291,6 @@ pub(crate) fn share_pool() -> bool {
 /// size: a card of 10 GB has about 9.)
 const SHARE_UNDER: u64 = 10 << 30;
 
-/// The bytes [`may_place`] allowed since the last look at the system.
-static PLACED_SINCE: AtomicU64 = AtomicU64::new(0);
-
 // What was given up and what went past the target, since the last line.
 const LOOKS: usize = 0;
 const LOOKS_OVER: usize = 1;
@@ -303,6 +310,50 @@ pub(crate) const PLACED_SMALL_SAVED: usize = 8;
 const COUNTS: usize = 9;
 
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::*;
+
+    fn snapshot() -> Look {
+        Look { frame: 0, at: None, figures: Some(Figures { budget: 100, system: 100, used: 40 }), heaps: 0, placed: 0 }
+    }
+
+    #[test]
+    fn concurrent_reservations_cannot_spend_the_same_snapshot_twice() {
+        let snapshot = Mutex::new(snapshot());
+        let barrier = std::sync::Barrier::new(32);
+        let accepted = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..32).map(|_| {
+                let (snapshot, barrier) = (&snapshot, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    snapshot.lock().unwrap().reserve(7)
+                })
+            }).collect();
+            jobs.into_iter().map(|job| usize::from(job.join().unwrap())).sum::<usize>()
+        });
+        assert_eq!(accepted, 5);
+        let snapshot = snapshot.lock().unwrap();
+        assert_eq!(snapshot.placed, 35);
+        assert!(snapshot.figures.unwrap().used + snapshot.placed <= 80);
+    }
+
+    #[test]
+    fn rejected_or_overflowing_reservations_do_not_change_the_account() {
+        let mut look = snapshot();
+        assert!(look.reserve(40));
+        assert!(!look.reserve(1));
+        assert!(!look.reserve(u64::MAX));
+        assert_eq!(look.placed, 40);
+        look.figures = Some(Figures { budget: u64::MAX, system: u64::MAX, used: u64::MAX });
+        look.placed = 0;
+        assert!(!look.reserve(1));
+        assert_eq!(look.placed, 0);
+        look.figures = None;
+        assert!(look.reserve(7), "preserve upstream's policy when figures are unavailable");
+    }
+}
 
 /// Counts `n` of `what` (one of the constants above).
 pub(crate) fn add(what: usize, n: u64) {
