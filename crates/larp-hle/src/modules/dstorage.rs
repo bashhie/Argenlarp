@@ -1201,6 +1201,8 @@ const SCRATCH_RETAIN_CAP: usize = 4 << 20;
 /// Process-wide ceiling on total retained scratch capacity across all workers
 /// combined (64 MiB). Even with `LARP_DSTORAGE_WORKERS` set up to its max (64),
 /// total retained scratch across all threads cannot exceed this budget.
+/// Checked-out buffers are separate: the scheduler charges their source and
+/// intermediate lengths to `staging_bytes`, with its single-oversize exception.
 const PROCESS_SCRATCH_BUDGET: usize = 64 << 20;
 
 /// Total `Vec::capacity()` bytes currently retained inside all threads'
@@ -1277,8 +1279,8 @@ thread_local! {
 /// process-wide [`PROCESS_SCRATCH_BUDGET`]).
 ///
 /// The backing `Vec<u8>` keeps its high-water initialized length so repeat
-/// requests avoid per-request `VirtualAlloc`/`VirtualFree` TLB shootdowns and
-/// redundant zero-fills while remaining 100% safe Rust.
+/// requests avoid allocation and redundant zero-fills. A successful file read
+/// overwrites the entire logical slice; inflate exposes only the bytes written.
 struct ScratchBuf {
     buf: Vec<u8>,
     len: usize,
@@ -1363,12 +1365,12 @@ impl Drop for ScratchBuf {
 
 /// Source bytes for the decode stage: either borrowed directly from a memory
 /// source or backed by a reusable per-worker [`ScratchBuf`].
-enum SourceBytes {
-    Borrowed(&'static [u8]),
+enum SourceBytes<'a> {
+    Borrowed(&'a [u8]),
     Scratch(ScratchBuf),
 }
 
-impl std::ops::Deref for SourceBytes {
+impl std::ops::Deref for SourceBytes<'_> {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
@@ -1381,7 +1383,7 @@ impl std::ops::Deref for SourceBytes {
 
 /// A compressed request's source as the last stage takes it: read, and
 /// with zlib before BCPack (the console's order) inflated.
-fn unpacked_source(request: &Request, bc: u8) -> Result<SourceBytes, HRESULT> {
+fn unpacked_source(request: &Request, bc: u8) -> Result<SourceBytes<'_>, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
         let mut packed = ScratchBuf::take(ScratchSlot::Intermediate, request.intermediate_size as usize);
@@ -1480,7 +1482,7 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 
 /// A compressed request's source: borrowed from memory, or read from the
 /// file into a reusable per-worker scratch buffer.
-fn read_source(request: &Request) -> Result<SourceBytes, HRESULT> {
+fn read_source(request: &Request) -> Result<SourceBytes<'_>, HRESULT> {
     let _zone = larp_tracy::zone!("dstorage: read the source");
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
@@ -2279,57 +2281,5 @@ mod queue_tests {
         assert_eq!(RETAINED_BYTES.load(Ordering::Acquire), 0);
     }
 
-    #[test]
-    #[ignore = "benchmark"]
-    fn benchmark_worker_scratch_vs_fresh_alloc() {
-        use std::time::Instant;
-
-        let sizes = [512 << 10, 1 << 20, 2 << 20, 768 << 10];
-        let threads = 8usize;
-        let iters = 250usize;
-
-        let t0 = Instant::now();
-        std::thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| {
-                    let mut sum = 0u64;
-                    for i in 0..iters {
-                        let size = sizes[i & 3];
-                        let mut buf = vec![0u8; size];
-                        buf[0] = i as u8;
-                        buf[size - 1] = (i >> 2) as u8;
-                        sum = sum.wrapping_add(u64::from(buf[0]) + u64::from(buf[size - 1]));
-                    }
-                    std::hint::black_box(sum);
-                });
-            }
-        });
-        let old_dt = t0.elapsed();
-
-        let t1 = Instant::now();
-        std::thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| {
-                    let mut sum = 0u64;
-                    for i in 0..iters {
-                        let size = sizes[i & 3];
-                        let mut buf = ScratchBuf::take(ScratchSlot::Source, size);
-                        let slice = buf.as_mut_slice();
-                        slice[0] = i as u8;
-                        slice[size - 1] = (i >> 2) as u8;
-                        sum = sum.wrapping_add(u64::from(slice[0]) + u64::from(slice[size - 1]));
-                    }
-                    std::hint::black_box(sum);
-                });
-            }
-        });
-        let new_dt = t1.elapsed();
-
-        eprintln!(
-            "8T x {iters} scratch buffers (512 KiB–2 MiB): old(vec![0; size])={:.2} ms -> new(ScratchBuf TLS)={:.2} ms, speedup={:.2}x",
-            old_dt.as_secs_f64() * 1e3,
-            new_dt.as_secs_f64() * 1e3,
-            old_dt.as_secs_f64() / new_dt.as_secs_f64(),
-        );
-    }
+    include!("dstorage/scratch_tests.rs");
 }
