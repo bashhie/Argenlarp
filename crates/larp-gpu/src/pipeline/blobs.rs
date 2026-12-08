@@ -614,6 +614,8 @@ struct Counts {
     /// Entries in the writer's queue now, and the most at once.
     queue: AtomicU64,
     queue_peak: AtomicU64,
+    queue_bytes: AtomicU64,
+    queue_bytes_peak: AtomicU64,
     write: Timed,
     get_blob: Timed,
     read: Timed,
@@ -638,6 +640,8 @@ static COUNTS: Counts = Counts {
     blob_failed: AtomicU64::new(0),
     queue: AtomicU64::new(0),
     queue_peak: AtomicU64::new(0),
+    queue_bytes: AtomicU64::new(0),
+    queue_bytes_peak: AtomicU64::new(0),
     write: Timed::new(),
     get_blob: Timed::new(),
     read: Timed::new(),
@@ -669,6 +673,29 @@ pub(crate) fn in_play_counts() -> (InPlay, InPlay) {
 
 /// Blobs the host refused at creation, by result code.
 static REFUSED: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
+static DRIVER_TIME: crate::performance::Timing = crate::performance::Timing::new();
+static DRIVER_FAILED: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn profile(s: &mut crate::performance::Sample) {
+    for (name, counter) in [
+        ("pso_driver_created", &MADE), ("pso_cache_hits", &LOADED),
+        ("pso_cache_absent", &COUNTS.absent), ("pso_cache_damaged", &COUNTS.damaged),
+        ("pso_driver_failed", &DRIVER_FAILED), ("pso_blob_queue_entries", &COUNTS.queue),
+        ("pso_blob_queue_bytes", &COUNTS.queue_bytes), ("pso_blob_queue_peak_bytes", &COUNTS.queue_bytes_peak),
+        ("pso_blob_write_failed", &COUNTS.write_failed), ("pso_blob_written_bytes", &COUNTS.written_bytes),
+    ] { s.set(name, counter.load(Relaxed)); }
+    let refused: u64 = REFUSED.lock().unwrap_or_else(|e| e.into_inner()).values().sum();
+    s.set("pso_cache_refused", refused);
+    s.set("pso_cache_misses", COUNTS.absent.load(Relaxed) + COUNTS.damaged.load(Relaxed) + refused);
+    let retained = store().map_or(0, |store| store.retained.lock().unwrap_or_else(|e| e.into_inner()).bytes);
+    s.set("pso_blob_cpu_retained_bytes", retained);
+    s.timing(["pso_driver_calls", "pso_driver_total_ns", "pso_driver_max_ns"], &DRIVER_TIME);
+    for (names, timed) in [
+        (["pso_disk_read_count", "pso_disk_read_total_us", "pso_disk_read_max_us"], &COUNTS.read),
+        (["pso_disk_write_count", "pso_disk_write_total_us", "pso_disk_write_max_us"], &COUNTS.write),
+        (["pso_get_blob_count", "pso_get_blob_total_us", "pso_get_blob_max_us"], &COUNTS.get_blob),
+    ] { for (name, counter) in names.into_iter().zip(&timed.0) { s.set(name, counter.load(Relaxed)); } }
+}
 
 /// Pipelines not created because their entry was there ([`unless_on_disk`])
 /// and nothing asked for them: counted by `super::make` once released, so one
@@ -707,6 +734,7 @@ fn pipeline_in<T>(
                 let _call = call("load", name);
                 create(Some(&blob))
             };
+            if crate::performance::enabled() { DRIVER_TIME.add(created.elapsed()); }
             match made {
                 Ok(pso) => {
                     let driver = created.elapsed();
@@ -752,10 +780,12 @@ fn pipeline_in<T>(
         }
     };
     let created = Instant::now();
-    let pso = {
+    let made = {
         let _call = call("make", name);
-        create(None)?
+        create(None)
     };
+    if crate::performance::enabled() { DRIVER_TIME.add(created.elapsed()); }
+    let pso = made.inspect_err(|_| { DRIVER_FAILED.fetch_add(1, Relaxed); })?;
     let driver = created.elapsed();
     COUNTS.without[kind].add(driver);
     note_in_play(false, driver);
@@ -818,6 +848,8 @@ fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
         return;
     };
     pending.insert(name.to_owned(), blob.clone());
+    let bytes = blob.len() as u64;
+    COUNTS.queue_bytes_peak.fetch_max(COUNTS.queue_bytes.fetch_add(bytes, Relaxed) + bytes, Relaxed);
     COUNTS.queue_peak.fetch_max(COUNTS.queue.fetch_add(1, Relaxed) + 1, Relaxed);
     if !send(Job::Entry {
         dir: dir.clone(),
@@ -828,6 +860,7 @@ fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
     }) {
         pending.remove(name);
         COUNTS.queue.fetch_sub(1, Relaxed);
+        COUNTS.queue_bytes.fetch_sub(bytes, Relaxed);
     }
 }
 
@@ -849,6 +882,7 @@ fn forget(pending: &Pending, name: &str, blob: &Arc<[u8]>) {
         pending.remove(name);
     }
     COUNTS.queue.fetch_sub(1, Relaxed);
+    COUNTS.queue_bytes.fetch_sub(blob.len() as u64, Relaxed);
 }
 
 /// Sends `job` to the writer, started on first use; whether it went.
