@@ -395,6 +395,7 @@ mod tests {
         }
 
         fn device(warp: bool) -> Result<Host, String> {
+            crate::emit::host::prepare_test_runtime()?;
             let err = |e: windows::core::Error| e.message().to_string();
             // SAFETY: plain D3D12/DXGI calls with valid out pointers.
             unsafe {
