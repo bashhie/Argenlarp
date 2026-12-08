@@ -1,3 +1,16 @@
 /target
 **/*.rs.bk
+__pycache__/
+*.py[cod]
+*.exe
+*.dll
+*.pdb
+*.rpf
+*.xvd
+*.dxil
+/benchmark-results/
+/runtime/
+/caches/
+/evidence/
+/game/
 
