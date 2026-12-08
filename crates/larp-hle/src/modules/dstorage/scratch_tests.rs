@@ -202,6 +202,13 @@ fn scratch_nested_checkout_and_failed_budget_admission_preserve_accounting() {
 
 #[test]
 fn scratch_requests_progress_with_a_full_retention_budget() {
+    // Release the retaining threads even if an assertion or read panics.
+    struct Finish<'a>(&'a std::sync::Barrier);
+    impl Drop for Finish<'_> {
+        fn drop(&mut self) {
+            self.0.wait();
+        }
+    }
     let _guard = SCRATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let full = std::sync::Barrier::new(2);
     let done = std::sync::Barrier::new(2);
@@ -231,6 +238,7 @@ fn scratch_requests_progress_with_a_full_retention_budget() {
         });
         scope.spawn(|| {
             full.wait();
+            let _finish = Finish(&done);
             assert_eq!(
                 RETAINED_BYTES.load(Ordering::Relaxed),
                 PROCESS_SCRATCH_BUDGET
@@ -245,7 +253,6 @@ fn scratch_requests_progress_with_a_full_retention_budget() {
                 RETAINED_BYTES.load(Ordering::Relaxed),
                 PROCESS_SCRATCH_BUDGET
             );
-            done.wait();
         });
     });
     assert_eq!(RETAINED_BYTES.load(Ordering::Relaxed), 0);

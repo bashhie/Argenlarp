@@ -2265,13 +2265,14 @@ mod queue_tests {
                 }
                 // Wait while all 20 threads hold whatever fit under PROCESS_SCRATCH_BUDGET.
                 b.wait();
+                let retained = RETAINED_BYTES.load(Ordering::Acquire);
+                b.wait();
                 assert!(
-                    RETAINED_BYTES.load(Ordering::Acquire) <= PROCESS_SCRATCH_BUDGET,
+                    retained <= PROCESS_SCRATCH_BUDGET,
                     "retained bytes {} exceeded process budget {}",
-                    RETAINED_BYTES.load(Ordering::Acquire),
+                    retained,
                     PROCESS_SCRATCH_BUDGET
                 );
-                b.wait();
             }));
         }
         for h in handles {
