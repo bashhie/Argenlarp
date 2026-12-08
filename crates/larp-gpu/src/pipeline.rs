@@ -606,6 +606,14 @@ pub(crate) fn host_counts() -> [u64; 4] {
     [blobs::MADE.load(Relaxed), blobs::LOADED.load(Relaxed), make::making_now(), make::waiting()]
 }
 
+pub(crate) fn profile(sample: &mut crate::performance::Sample) {
+    make::profile(sample);
+    blobs::profile(sample);
+    let [serialized, reused] = roots::counts();
+    sample.set("root_serializations", serialized);
+    sample.set("root_description_reuses", reused);
+}
+
 /// Draws and dispatches dropped since the last [`take_drops`], by reason
 /// (diagnostics).
 #[cfg(feature = "diagnostics")]
@@ -952,6 +960,7 @@ mod created;
 pub(crate) mod host;
 mod make;
 mod manifest;
+mod roots;
 pub(crate) mod samplers;
 
 /// Has the blobs' writer append to the lists of the title's creations

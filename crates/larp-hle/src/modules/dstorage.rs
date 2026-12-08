@@ -428,6 +428,18 @@ struct Job {
     queued: Stamp,
 }
 
+static PROFILE_SCHEDULER: OnceLock<&'static Scheduler> = OnceLock::new();
+
+/// Read-only profiling: never starts storage workers merely to sample them.
+pub fn memory_profile() -> [u64; 3] {
+    let Some(scheduler) = PROFILE_SCHEDULER.get() else { return [0; 3] };
+    let lanes = scheduler.lock();
+    let (running, waiting) = lanes.lanes.values().fold((0, 0), |(r, w), lane| {
+        (r + lane.running.len() as u64, w + lane.reads.len() as u64)
+    });
+    [lanes.staged, running, waiting]
+}
+
 // SAFETY: as for `Lane`.
 unsafe impl Send for Job {}
 
@@ -502,6 +514,7 @@ fn scheduler() -> Option<&'static Scheduler> {
         })
         .as_ref()?;
     STARTED.call_once(|| {
+        let _ = PROFILE_SCHEDULER.set(scheduler);
         let parallelism = std::thread::available_parallelism().map_or(4, |n| n.get());
         let default_workers = dstorage_workers_for(total_ram_gib(), parallelism);
         let workers = std::env::var("LARP_DSTORAGE_WORKERS")
