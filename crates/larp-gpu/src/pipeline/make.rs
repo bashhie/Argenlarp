@@ -43,6 +43,8 @@ pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
     pub(crate) graphics: Option<Arc<GraphicsState>>,
     queue_state: AtomicU8,
+    profile_queued_ns: AtomicU64,
+    profile_outcome: AtomicU8,
     /// The worker making it now, as its index plus one; 0 while no worker
     /// is ([`Queue::pop`] sets it, the worker clears it when done): whose
     /// priority a thread that waits for it raises ([`boost_maker`]).
@@ -96,6 +98,8 @@ impl Pending {
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
+            profile_queued_ns: AtomicU64::new(0),
+            profile_outcome: AtomicU8::new(0),
             maker: AtomicU32::new(0),
             made: OnceLock::new(),
             key,
@@ -117,6 +121,8 @@ impl Pending {
             shaders: base.shaders.clone(),
             graphics: None,
             queue_state: AtomicU8::new(NOT_QUEUED),
+            profile_queued_ns: AtomicU64::new(0),
+            profile_outcome: AtomicU8::new(0),
             maker: AtomicU32::new(0),
             made: OnceLock::new(),
             key: quad_key(&base.key),
@@ -143,6 +149,25 @@ impl Pending {
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
     fn make(&self) {
+        if !crate::performance::enabled() || self.made.get().is_some() {
+            return self.make_inner();
+        }
+        let began = Instant::now();
+        self.make_inner();
+        PROFILE_LATENCY.add(began.elapsed());
+        let outcome = match self.made.get() {
+            Some(Some(_)) => 1,
+            Some(None) if left_out(&self.shaders).is_some() => 3,
+            Some(None) => 2,
+            None if self.warmed.load(Ordering::Relaxed) => 1,
+            None => return, // Still pending is never counted as failed.
+        };
+        if self.profile_outcome.compare_exchange(0, outcome, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            PROFILE_OUTCOMES[usize::from(outcome - 1)].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn make_inner(&self) {
         if self.made.get().is_some() {
             return;
         }
@@ -1133,6 +1158,7 @@ fn claim(p: &Pending) -> bool {
         return false;
     }
     p.queue_state.store(MAKING, Ordering::Relaxed);
+    profile_claim(p);
     true
 }
 
@@ -1283,7 +1309,19 @@ static SHARED: Mutex<Option<HashMap<String, Arc<Pending>>>> = Mutex::new(None);
 /// The one pipeline with `p`'s key.
 pub(crate) fn shared(p: Pending) -> Arc<Pending> {
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| Arc::new(p)).clone()
+    let shared = shared.get_or_insert_with(HashMap::new);
+    let profiling = crate::performance::enabled();
+    if profiling { PROFILE_REQUESTS.fetch_add(1, Ordering::Relaxed); }
+    match shared.entry(p.key.clone()) {
+        std::collections::hash_map::Entry::Occupied(entry) => {
+            if profiling { PROFILE_DEDUP.fetch_add(1, Ordering::Relaxed); }
+            entry.get().clone()
+        }
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            if profiling { PROFILE_UNIQUE.fetch_add(1, Ordering::Relaxed); }
+            entry.insert(Arc::new(p)).clone()
+        }
+    }
 }
 
 /// Hands `p` to the workers unless it is queued or made, or one of its
@@ -1856,6 +1894,9 @@ impl Queue {
             return None;
         }
         p.queue_state.store(priority, Ordering::Relaxed);
+        if prev == NOT_QUEUED && crate::performance::enabled() {
+            p.profile_queued_ns.store(crate::performance::now_ns().saturating_add(1), Ordering::Relaxed);
+        }
         if priority == REQUESTED {
             self.requested.push_back(p.clone());
         } else if p.computes() {
@@ -1883,6 +1924,7 @@ impl Queue {
                     .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
             })?;
         p.queue_state.store(MAKING, Ordering::Relaxed);
+        profile_claim(&p);
         p.maker.store(worker_id(worker), Ordering::Release);
         Some(p)
     }
@@ -2367,6 +2409,37 @@ impl Drop for Making<'_> {
 /// make, and making them (of which the translations' and the host's are
 /// `TRANSLATION_NS` and the blobs' counts). Read by [`say_drained`].
 static WORKER_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+static PROFILE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static PROFILE_UNIQUE: AtomicU64 = AtomicU64::new(0);
+static PROFILE_DEDUP: AtomicU64 = AtomicU64::new(0);
+static PROFILE_OUTCOMES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static PROFILE_LATENCY: crate::performance::Timing = crate::performance::Timing::new();
+static PROFILE_QUEUE_WAIT: crate::performance::Timing = crate::performance::Timing::new();
+
+fn profile_claim(p: &Pending) {
+    let queued = p.profile_queued_ns.swap(0, Ordering::Relaxed);
+    if queued != 0 {
+        PROFILE_QUEUE_WAIT.add(Duration::from_nanos(crate::performance::now_ns().saturating_sub(queued - 1)));
+    }
+}
+
+pub(super) fn profile(s: &mut crate::performance::Sample) {
+    let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
+    for (name, value) in [
+        ("pso_requests", load(&PROFILE_REQUESTS)), ("pso_unique", load(&PROFILE_UNIQUE)),
+        ("pso_deduplicated", load(&PROFILE_DEDUP)), ("pso_completed_unique", load(&PROFILE_OUTCOMES[0])),
+        ("pso_failed_unique", load(&PROFILE_OUTCOMES[1])), ("pso_skipped_unique", load(&PROFILE_OUTCOMES[2])),
+        ("pso_pending", waiting()), ("pso_active", making_now()),
+        ("pipeline_workers", load(&WORKERS)), ("pipeline_workers_busy", load(&BUSY)),
+        ("pipeline_worker_completed_busy_ns", load(&WORKER_NS[1])),
+        ("pipeline_worker_completed_idle_ns", load(&WORKER_NS[0])),
+        ("pso_kept_for_draws", load(&KEPT_FOR_DRAWS)), ("pso_kept_compute", load(&KEPT_COMPUTE)),
+        ("pso_released_unasked", load(&RELEASED)),
+    ] { s.set(name, value); }
+    s.timing(["pso_latency_count", "pso_latency_total_ns", "pso_latency_max_ns"], &PROFILE_LATENCY);
+    s.timing(["pso_queue_wait_count", "pso_queue_wait_total_ns", "pso_queue_wait_max_ns"], &PROFILE_QUEUE_WAIT);
+}
 
 /// The most pipelines waiting at once since the workers last ran out.
 static PEAK: AtomicU64 = AtomicU64::new(0);
