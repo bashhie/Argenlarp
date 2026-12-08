@@ -15,7 +15,7 @@
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use larp_pipeline::{Cache, Converter};
 use larp_shader::emit::{HostShader, StaticSampler, UserData};
@@ -128,12 +128,14 @@ fn translation(
 
 /// The cache entry's converter: the build, host wave mode, diagnostics mark,
 /// rules and container in ([`KEYED`] bytes before the container), the encoded
-/// translation out. `ran` tells a miss from a hit.
+/// translation out. `made` keeps the original translation for the caller:
+/// persisting it must not require reading and decoding it again, or turn a
+/// successful translation into a failure when the cache cannot be written.
 struct Translate<F> {
     /// The converter's name: the translation or its quad mask variant.
     id: &'static str,
     translate: F,
-    ran: AtomicBool,
+    made: OnceLock<HostShader>,
 }
 
 impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Translate<F> {
@@ -145,10 +147,11 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
         2
     }
     fn convert(&self, input: &[u8]) -> anyhow::Result<Vec<u8>> {
-        self.ran.store(true, Ordering::Relaxed);
         let shader = (self.translate)(&input[KEYED..]).map_err(anyhow::Error::msg)?;
         let _zone = larp_tracy::zone!("shader cache: encode");
-        Ok(encode(&shader))
+        let encoded = encode(&shader);
+        let _ = self.made.set(shader);
+        Ok(encoded)
     }
 }
 
@@ -174,27 +177,33 @@ fn cached(
 ) -> Result<HostShader, String> {
     let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat();
     debug_assert_eq!(input.len(), KEYED + container.len());
-    let converter = Translate {
+    let mut converter = Translate {
         id,
         translate,
-        ran: AtomicBool::new(false),
+        made: OnceLock::new(),
     };
     for _ in 0..2 {
-        let path = cache
-            .get_or_convert(&converter, &input)
-            .map_err(|e| format!("{e:#}"))?;
+        let stored = cache.get_or_convert(&converter, &input);
+        // `Cache` coalesces concurrent misses and publishes atomically. The
+        // caller that translated already has the complete result, including
+        // every binding field. Move it out before inspecting persistence's
+        // result: a full disk must not drop this shader's draws.
+        if let Some(shader) = converter.made.take() {
+            MISSES.fetch_add(1, Ordering::Relaxed);
+            match stored {
+                Ok(path) => tracing::trace!(path = %path.display(), "shader cache: translated and cached"),
+                Err(e) => tracing::warn!(error = %e, "shader cache: translation kept in memory, entry not written"),
+            }
+            return Ok(shader);
+        }
+        let path = stored.map_err(|e| format!("{e:#}"))?;
         let read = {
             let _zone = larp_tracy::zone!("shader cache: read");
             std::fs::read(&path).ok().and_then(|b| decode(&b))
         };
         if let Some(shader) = read {
-            let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
-                (&MISSES, "translated and cached")
-            } else {
-                (&HITS, "from the cache")
-            };
-            counter.fetch_add(1, Ordering::Relaxed);
-            tracing::trace!(path = %path.display(), "shader cache: {what}");
+            HITS.fetch_add(1, Ordering::Relaxed);
+            tracing::trace!(path = %path.display(), "shader cache: from the cache");
             return Ok(shader);
         }
         tracing::debug!(path = %path.display(), "shader cache: entry unreadable, translated again");
@@ -203,6 +212,9 @@ fn cached(
     MISSES.fetch_add(1, Ordering::Relaxed);
     (converter.translate)(container)
 }
+
+#[cfg(test)]
+mod tests;
 
 const MAGIC: &[u8; 4] = b"VSH1";
 const STAGES: [HwStage; 8] = [

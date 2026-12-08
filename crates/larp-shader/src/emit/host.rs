@@ -21,6 +21,36 @@ pub struct Host {
 #[cfg(test)]
 pub(crate) static GPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Library tests do not have the application's Agility data exports. On an
+/// older Windows runtime, select the supplied application SDK before any test
+/// creates a device, including for the global root-signature serializer.
+#[cfg(test)]
+pub(crate) fn prepare_test_runtime() -> Result<(), String> {
+    static READY: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    READY.get_or_init(|| {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let sdk = exe.parent().ok_or("test executable has no parent")?.join("D3D12");
+        if !sdk.join("D3D12Core.dll").is_file() {
+            return Ok(()); // Existing SM 6.6 assertions still require a capable system runtime.
+        }
+        let path = CString::new(sdk.to_str().ok_or("test SDK path is not UTF-8")?).map_err(|e| e.to_string())?;
+        // SAFETY: the path is terminated and alive through factory creation.
+        // Every shader test device goes through this OnceLock before creation.
+        unsafe {
+            let mut configuration: Option<ID3D12SDKConfiguration1> = None;
+            D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut configuration).map_err(err)?;
+            let factory: ID3D12DeviceFactory = configuration.ok_or("no SDK configuration")?
+                .CreateDeviceFactory(620, PCSTR(path.as_ptr().cast())).map_err(err)?;
+            factory.ApplyToGlobalState().map_err(err)?;
+            if std::env::var_os("LARP_D3D12_DEBUG").is_some() {
+                let debug: ID3D12Debug = factory.GetConfigurationInterface(&CLSID_D3D12Debug).map_err(err)?;
+                debug.EnableDebugLayer();
+            }
+        }
+        Ok(())
+    }).clone()
+}
+
 /// What the stage declares that a pipeline must match.
 fn sig(dxil: &[u8], fourcc: FourCC) -> Result<Vec<SigElement>, String> {
     let c = Container::parse(dxil).map_err(|e| e.to_string())?;
@@ -69,6 +99,8 @@ fn err(e: windows::core::Error) -> String {
 impl Host {
     /// The default adapter, or WARP with `LARP_WARP=1`.
     pub fn new() -> Result<Self, String> {
+        #[cfg(test)]
+        prepare_test_runtime()?;
         let warp = std::env::var("LARP_WARP").is_ok_and(|v| v == "1");
         // SAFETY: plain D3D12/DXGI calls with valid out pointers.
         unsafe {
