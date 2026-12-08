@@ -213,14 +213,15 @@ fn scratch_requests_progress_with_a_full_retention_budget() {
     let full = std::sync::Barrier::new(2);
     let done = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
-        scope.spawn(|| {
+        let keeper = scope.spawn(|| {
             let workers = PROCESS_SCRATCH_BUDGET / (2 * SCRATCH_RETAIN_CAP);
             let retained = std::sync::Barrier::new(workers + 1);
             let release = std::sync::Barrier::new(workers + 1);
             std::thread::scope(|scope| {
+                let mut joins = Vec::new();
                 for _ in 0..workers {
                     let (retained, release) = (&retained, &release);
-                    scope.spawn(move || {
+                    joins.push(scope.spawn(move || {
                         drop(ScratchBuf::take(ScratchSlot::Source, SCRATCH_RETAIN_CAP));
                         drop(ScratchBuf::take(
                             ScratchSlot::Intermediate,
@@ -228,15 +229,20 @@ fn scratch_requests_progress_with_a_full_retention_budget() {
                         ));
                         retained.wait();
                         release.wait();
-                    });
+                    }));
                 }
                 retained.wait();
                 full.wait();
                 done.wait();
                 release.wait();
+                // Implicit scope completion can precede TLS destructors.
+                // Join the OS threads before checking the idle-byte ledger.
+                for join in joins {
+                    join.join().unwrap();
+                }
             });
         });
-        scope.spawn(|| {
+        let reader = scope.spawn(|| {
             full.wait();
             let _finish = Finish(&done);
             assert_eq!(
@@ -254,6 +260,8 @@ fn scratch_requests_progress_with_a_full_retention_budget() {
                 PROCESS_SCRATCH_BUDGET
             );
         });
+        keeper.join().unwrap();
+        reader.join().unwrap();
     });
     assert_eq!(RETAINED_BYTES.load(Ordering::Relaxed), 0);
 }
