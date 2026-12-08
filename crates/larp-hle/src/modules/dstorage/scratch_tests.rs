@@ -1,6 +1,11 @@
 // Synthetic input only. No title files, caches, settings or GPU are needed.
 // Included in queue_tests so these checks exercise the production request path.
 
+// Apply the application's allocator to the HLE test binary too. The buffer
+// replay must not attribute Windows system-heap behavior to a mimalloc app.
+#[global_allocator]
+static SCRATCH_TEST_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// RFC 1950/1951 stored blocks: a valid zlib stream with known payload, including
 /// its Adler-32. This deliberately measures buffer handling without making a
 /// claim about the compression ratio of title data.
