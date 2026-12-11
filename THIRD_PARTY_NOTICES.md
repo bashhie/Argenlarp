@@ -45,7 +45,9 @@ The portable release includes only the pinned D3D12 Agility, SDL3 and AMD
 FidelityFX runtime components listed in `runtime/runtime-manifest.json`, with their
 publisher licenses. Agility's distributable file list accompanies D3D12Core;
 Microsoft's Windows-only redistribution terms apply to that separate component.
-The statically incorporated D3D12 Memory Allocator and NIS notices are included.
+The statically incorporated D3D12 Memory Allocator notices are included. NIS
+source and its MIT notice are retained in the historical parent source tree;
+NIS is not incorporated into this pinned runtime.
 DLSS, Streamline, XeSS, Visual C++ and WebView2 are obtained separately from their
 publishers. Corresponding ArgenLARP/launcher source and build scripts accompany
 the binary distribution as `ArgenLARP-Source.zip`, including the clean GPL VODKA

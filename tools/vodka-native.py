@@ -278,7 +278,6 @@ def package(args):
         archive.write(ROOT / "argenlarp-integration/settings-defaults.ini", "ArgenLARP/config/settings-defaults.ini")
         archive.write(ROOT / "launcher/ATTRIBUTION.md", "ArgenLARP/licenses/launcher-ATTRIBUTION.md")
         archive.write(ROOT / "launcher/src/fonts/OFL.txt", "ArgenLARP/licenses/Archivo-OFL.txt")
-        archive.write(UPSTREAM / "crates/larp-gpu/src/nis/LICENSE.txt", "ArgenLARP/licenses/NIS-LICENSE.txt")
         for file in sorted((ROOT / "licenses").rglob("*")):
             if file.is_file() and file.suffix.lower() in {".md", ".txt"}:
                 archive.writestr("ArgenLARP/licenses/" + file.relative_to(ROOT / "licenses").as_posix(), sources.sanitized_text(file))
