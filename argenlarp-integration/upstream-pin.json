@@ -1,0 +1,19 @@
+{
+  "runtime_provider": "vodka",
+  "runtime_version": "0.5.4",
+  "upstream_repository": "https://github.com/skuza-oss/vodka.git",
+  "upstream_tag": "v0.5.4",
+  "upstream_commit": "901ec6ca149c3440dbd732abfc98f64d00438ffe",
+  "checkout_state": "detached",
+  "recovered_clone_timestamp": "2026-12-10T21:54:19-03:00",
+  "license": "GPL-3.0-or-later",
+  "upstream_cli_version": "vodka 0.1.0",
+  "cli_version": "argenlarp 0.5.4+argenlarp.f10",
+  "runtime_executable": "runtime/argenlarp.exe",
+  "launcher_executable": "argenlarp-launcher.exe",
+  "integration_patch": "f10-integration/argenlarp-runtime.patch",
+  "official_release_archive": "https://github.com/skuza-oss/vodka/releases/download/v0.5.4/vodka-win64.zip",
+  "official_release_archive_sha256": "390db9da2c6b7a8dfd61b92788b3648462d8c8716c157499d5423fb32dea4381",
+  "official_release_executable_sha256": "a1cdb4bcc922100ee138f37417f5cfd5a1d8b52086bb39308131bcde8b663f77",
+  "configuration_schema": 1
+}

@@ -1,0 +1,29 @@
+name: Check official upstream
+
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: official-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'bashhie/larp'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: integration/optimization
+          fetch-depth: 0
+      - name: Fetch official main and propose its new commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 .github/scripts/sync_upstream.py

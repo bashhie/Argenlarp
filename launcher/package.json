@@ -1,0 +1,30 @@
+{
+  "name": "argenlarp-launcher",
+  "version": "2.0.0-rc.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "node scripts/build-frontend.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome lint --error-on-warnings src tests scripts",
+    "format": "biome format --write src tests scripts package.json tsconfig.json index.html src-tauri/tauri.conf.json",
+    "format:check": "biome format src tests scripts package.json tsconfig.json index.html src-tauri/tauri.conf.json",
+    "desktop:dev": "pnpm assets && tauri dev",
+    "desktop:build": "pnpm assets && tauri build -- --locked && node scripts/stamp-build.mjs",
+    "tauri": "tauri",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "assets": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/brand-assets.ps1"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@tauri-apps/cli": "^2",
+    "playwright": "^1.65.2",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.0"
+  }
+}

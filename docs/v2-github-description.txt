@@ -1,0 +1,1 @@
+Windows D3D12 compatibility layer with an advanced launcher, F10 runtime controls, persistent shader/PSO caches and verified ZIP save backups. Based on LarpCity.
