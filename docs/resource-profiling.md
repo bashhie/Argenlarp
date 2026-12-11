@@ -1,10 +1,12 @@
 # Resource and pipeline profiling
 
 Set the existing local profiler's `LARP_PROFILE_CSV` to a **new file outside this
-checkout**. Sampling starts at command startup, runs every 500 ms on one worker,
-and flushes every sample. The rendering thread does no profiling disk I/O. No
-unbounded queue of frame samples is needed. Ordinary command returns stop and join
-the sampler. A crash or `ExitProcess` can bypass the final sample.
+checkout**. Missing parent directories are created after validating the path;
+existing files are never overwritten. Sampling starts at command startup, runs
+every 500 ms on one worker, and flushes every sample. The rendering thread does no
+profiling disk I/O. No unbounded queue of frame samples is needed. Ordinary
+command returns stop and join the sampler. A crash or `ExitProcess` can bypass
+the final sample.
 
 ```powershell
 $env:LARP_PROFILE_CSV = 'D:\measurements\startup-resources.csv'
@@ -20,6 +22,16 @@ Shader container and retained DXIL sizes are CPU payloads, not allocator totals.
 DirectStorage staging is a scheduler reservation, not measured heap capacity.
 Blob queue bytes include the writer's active job until its buffer is released;
 the pending map and job share an Arc, so they are counted once per queued job.
+
+The CSV also reports native title-frame count/rate, separate estimated generated
+and displayed rates when the active provider exposes its multiplier, and mean,
+P95, P99 and maximum native presentation intervals. Rate columns are in
+milliframes/second; interval columns are in microseconds. Generated/displayed
+rates are estimates from the provider's active multiplier, not GPU timestamps.
+`cpu_frame_time_us` and `gpu_frame_time_us` remain empty because this sampling
+path does not have per-frame CPU execution timing or D3D12 GPU timestamp results.
+Empty means unavailable, not zero. Interval percentiles use a bounded
+250-microsecond histogram and are bucket-resolution estimates.
 
 Translation temporaries, CPU pipeline worker scratch, driver private allocations
 and texture decoder intermediates are **empty/unmeasured**, not zero. Their sizes

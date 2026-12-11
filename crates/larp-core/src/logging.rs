@@ -69,6 +69,7 @@ pub fn init() {
     let _ = tracing_subscriber::registry()
         .with(CAP)
         .with(filter)
+        .with(crate::events::EventLayer)
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)

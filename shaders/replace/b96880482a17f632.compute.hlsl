@@ -195,7 +195,9 @@ bool pixel_hit(Bindings g, uint px, uint py, uint tile_texture)
     // 0xec: the visibility texel: x the triangle (19 bits), y the instance (high 16) and object + 1
     // (low 16), z and w two barycentrics (24 bits each).
     uint4 vis = asuint(tex(tile_texture).Load(int3(px, py, 0)));
-    if (vis.y == 0u) return false;
+    // Object + 1 occupies only the low half. A nonzero instance does not
+    // make object zero valid (UINT_MAX after subtracting).
+    if ((vis.y & 0xffffu) == 0u) return false;
 
     // 0x110-0x1b8.
     uint obj = (vis.y & 0xffffu) - 1u;

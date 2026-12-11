@@ -14,6 +14,44 @@ const A: WindowsIdentity = WindowsIdentity {
 const BLOB_A: &[u8] = b"driver blob made by A";
 const BLOB_B: &[u8] = b"driver blob made by B";
 
+#[test]
+fn dropped_writer_jobs_release_pending_blobs_without_removing_replacements() {
+    let pending: Arc<Pending> = Arc::default();
+    let old: Arc<[u8]> = Arc::from(BLOB_A);
+    let weak = Arc::downgrade(&old);
+    pending.lock().unwrap().insert(PSO.into(), old.clone());
+    let entry = |blob: Arc<[u8]>| {
+        let reservation = QUEUED_BYTES
+            .acquire(blob.len() as u64, queue::MAX_BYTES, Duration::from_secs(3))
+            .unwrap();
+        COUNTS.queue.fetch_add(1, Relaxed);
+        COUNTS.queue_bytes.fetch_add(blob.len() as u64, Relaxed);
+        Entry {
+            dir: PathBuf::new(),
+            pending: pending.clone(),
+            name: PSO.into(),
+            blob,
+            replace: false,
+            _reservation: reservation,
+        }
+    };
+    let first = entry(old);
+    let replacement: Arc<[u8]> = Arc::from(BLOB_B);
+    pending
+        .lock()
+        .unwrap()
+        .insert(PSO.into(), replacement.clone());
+    drop(first); // Receiver dropped the job instead of writing it.
+    assert!(weak.upgrade().is_none());
+    assert!(Arc::ptr_eq(
+        pending.lock().unwrap().get(PSO).unwrap(),
+        &replacement
+    ));
+    let second = entry(replacement);
+    drop(second);
+    assert!(pending.lock().unwrap().is_empty());
+}
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -30,7 +68,10 @@ impl Scratch {
             .as_nanos();
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target")
-            .join(format!("larp-pso-test-{}-{nonce}-{seq}", std::process::id()));
+            .join(format!(
+                "larp-pso-test-{}-{nonce}-{seq}",
+                std::process::id()
+            ));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -70,7 +111,11 @@ fn scratch_folders_made_at_once_on_many_threads_are_all_different() {
         for path in &unique {
             let _ = fs::remove_dir_all(path);
         }
-        assert_eq!(unique.len(), paths.len(), "two scratch folders got one name");
+        assert_eq!(
+            unique.len(),
+            paths.len(),
+            "two scratch folders got one name"
+        );
     }
 }
 
@@ -358,7 +403,11 @@ fn wine_preserves_existing_blob_paths_and_reads() {
 }
 
 fn retained_names(retained: &Retained) -> Vec<&str> {
-    retained.order.iter().map(|(name, _)| name.as_str()).collect()
+    retained
+        .order
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect()
 }
 
 /// The ledger matches the map: the same names, and bytes the sum of both.
@@ -459,7 +508,10 @@ fn a_process_store_keeps_to_the_cap_it_is_given() {
     let none = Store::new(&scratch.0, Scope::NativeWindows(None), 0);
     assert!(none.entries.is_none());
     for _ in 0..2 {
-        assert!(!driver.request(&none, BLOB_A, true), "nothing retained to pass over for");
+        assert!(
+            !driver.request(&none, BLOB_A, true),
+            "nothing retained to pass over for"
+        );
         driver.assert_calls(&[Call::Compiled]);
         assert!(!none.on_disk(PSO));
     }
@@ -477,7 +529,10 @@ fn a_process_store_keeps_to_the_cap_it_is_given() {
 #[test]
 fn retained_cap_reads_megabytes_with_a_default() {
     assert_eq!(retained_cap(None), RETAINED_MB_DEFAULT << 20);
-    assert_eq!(retained_cap(Some("not a number")), RETAINED_MB_DEFAULT << 20);
+    assert_eq!(
+        retained_cap(Some("not a number")),
+        RETAINED_MB_DEFAULT << 20
+    );
     assert_eq!(retained_cap(Some(" 16 ")), 16 << 20);
     assert_eq!(retained_cap(Some("0")), 0);
     assert_eq!(retained_cap(Some(&u64::MAX.to_string())), u64::MAX);

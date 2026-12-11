@@ -3,6 +3,41 @@ use std::time::Duration;
 
 use super::*;
 
+/// Library tests have no application Agility exports. Select the same SDK 620
+/// fixture explicitly before the first device, with its matching debug layer.
+pub(crate) fn prepare_agility() {
+    static FACTORY: OnceLock<Option<ID3D12DeviceFactory>> = OnceLock::new();
+    FACTORY.get_or_init(|| {
+        let sdk = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("D3D12");
+        unsafe {
+            if sdk.join("D3D12Core.dll").is_file() {
+                let sdk = std::ffi::CString::new(sdk.to_str().unwrap()).unwrap();
+                let mut configuration: Option<ID3D12SDKConfiguration1> = None;
+                D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut configuration).unwrap();
+                let factory: ID3D12DeviceFactory = configuration
+                    .unwrap()
+                    .CreateDeviceFactory(620, windows::core::PCSTR(sdk.as_ptr().cast()))
+                    .unwrap();
+                factory.ApplyToGlobalState().unwrap();
+                let debug: ID3D12Debug = factory
+                    .GetConfigurationInterface(&CLSID_D3D12Debug)
+                    .unwrap();
+                debug.EnableDebugLayer();
+                Some(factory)
+            } else {
+                let mut debug: Option<ID3D12Debug> = None;
+                D3D12GetDebugInterface(&mut debug).unwrap();
+                debug.unwrap().EnableDebugLayer();
+                None
+            }
+        }
+    });
+}
+
 pub(crate) struct QueueGate(ID3D12Fence, Sender<()>);
 
 impl QueueGate {

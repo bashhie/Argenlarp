@@ -3469,7 +3469,9 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
     // ---- exchange 0: the s_bcnt1 of VCC at 03f88 and its branch, over the console wave of 64 (threads
     // 64 w .. 64 w + 63 of the group): a thread that is at 03f88 with its VCC bit set marks its console
     // wave's word; after the barrier every thread reads its wave's word. ----
-    if (live && vcc) wave_flags[0u * 4u + (gi >> 6u)] = 1u;
+    // Multiple lanes can mark the same console wave. Identical non-atomic
+    // stores are still a groupshared data race on the host compiler.
+    if (live && vcc) InterlockedOr(wave_flags[0u * 4u + (gi >> 6u)], 1u);
     GroupMemoryBarrierWithGroupSync();
     bool wave_any0 = wave_flags[0u * 4u + (gi >> 6u)] != 0u;
     if (live) {
@@ -6097,7 +6099,7 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
     // ---- exchange 1: the s_bcnt1 of VCC at 07610 and its branch, over the console wave of 64 (threads
     // 64 w .. 64 w + 63 of the group): a thread that is at 07610 with its VCC bit set marks its console
     // wave's word; after the barrier every thread reads its wave's word. ----
-    if (live && vcc) wave_flags[1u * 4u + (gi >> 6u)] = 1u;
+    if (live && vcc) InterlockedOr(wave_flags[1u * 4u + (gi >> 6u)], 1u);
     GroupMemoryBarrierWithGroupSync();
     bool wave_any1 = wave_flags[1u * 4u + (gi >> 6u)] != 0u;
     if (live) {

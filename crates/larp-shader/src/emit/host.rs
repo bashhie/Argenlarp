@@ -27,28 +27,38 @@ pub(crate) static GPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 #[cfg(test)]
 pub(crate) fn prepare_test_runtime() -> Result<(), String> {
     static READY: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
-    READY.get_or_init(|| {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let sdk = exe.parent().ok_or("test executable has no parent")?.join("D3D12");
-        if !sdk.join("D3D12Core.dll").is_file() {
-            return Ok(()); // Existing SM 6.6 assertions still require a capable system runtime.
-        }
-        let path = CString::new(sdk.to_str().ok_or("test SDK path is not UTF-8")?).map_err(|e| e.to_string())?;
-        // SAFETY: the path is terminated and alive through factory creation.
-        // Every shader test device goes through this OnceLock before creation.
-        unsafe {
-            let mut configuration: Option<ID3D12SDKConfiguration1> = None;
-            D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut configuration).map_err(err)?;
-            let factory: ID3D12DeviceFactory = configuration.ok_or("no SDK configuration")?
-                .CreateDeviceFactory(620, PCSTR(path.as_ptr().cast())).map_err(err)?;
-            factory.ApplyToGlobalState().map_err(err)?;
-            if std::env::var_os("LARP_D3D12_DEBUG").is_some() {
-                let debug: ID3D12Debug = factory.GetConfigurationInterface(&CLSID_D3D12Debug).map_err(err)?;
-                debug.EnableDebugLayer();
+    READY
+        .get_or_init(|| {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let sdk = exe
+                .parent()
+                .ok_or("test executable has no parent")?
+                .join("D3D12");
+            if !sdk.join("D3D12Core.dll").is_file() {
+                return Ok(()); // Existing SM 6.6 assertions still require a capable system runtime.
             }
-        }
-        Ok(())
-    }).clone()
+            let path = CString::new(sdk.to_str().ok_or("test SDK path is not UTF-8")?)
+                .map_err(|e| e.to_string())?;
+            // SAFETY: the path is terminated and alive through factory creation.
+            // Every shader test device goes through this OnceLock before creation.
+            unsafe {
+                let mut configuration: Option<ID3D12SDKConfiguration1> = None;
+                D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut configuration).map_err(err)?;
+                let factory: ID3D12DeviceFactory = configuration
+                    .ok_or("no SDK configuration")?
+                    .CreateDeviceFactory(620, PCSTR(path.as_ptr().cast()))
+                    .map_err(err)?;
+                factory.ApplyToGlobalState().map_err(err)?;
+                if std::env::var_os("LARP_D3D12_DEBUG").is_some() {
+                    let debug: ID3D12Debug = factory
+                        .GetConfigurationInterface(&CLSID_D3D12Debug)
+                        .map_err(err)?;
+                    debug.EnableDebugLayer();
+                }
+            }
+            Ok(())
+        })
+        .clone()
 }
 
 /// What the stage declares that a pipeline must match.
@@ -128,9 +138,11 @@ impl Host {
                 if let Some(made) = &device {
                     let factory: IDXGIFactory4 =
                         CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).map_err(err)?;
-                    if let Ok(adapter) = factory.EnumAdapterByLuid::<IDXGIAdapter1>(made.GetAdapterLuid())
+                    if let Ok(adapter) =
+                        factory.EnumAdapterByLuid::<IDXGIAdapter1>(made.GetAdapterLuid())
                         && let Ok(desc) = adapter.GetDesc1()
-                        && (desc.Flags & 2 != 0 || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8c))
+                        && (desc.Flags & 2 != 0
+                            || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8c))
                     {
                         return Err("the default device is the software adapter".to_owned());
                     }
@@ -265,7 +277,8 @@ impl Host {
                 blob.GetBufferPointer().cast::<u8>(),
                 blob.GetBufferSize(),
             );
-            let root: ID3D12RootSignature = self.device.CreateRootSignature(0, bytes).map_err(err)?;
+            let root: ID3D12RootSignature =
+                self.device.CreateRootSignature(0, bytes).map_err(err)?;
             Ok(root)
         }
     }
@@ -316,7 +329,10 @@ impl Host {
                 let message = buffer.as_mut_ptr().cast::<D3D12_MESSAGE>();
                 if queue.GetMessage(i, Some(message), &mut len).is_ok() {
                     let m = &*message;
-                    let bytes = std::slice::from_raw_parts(m.pDescription, m.DescriptionByteLength.saturating_sub(1));
+                    let bytes = std::slice::from_raw_parts(
+                        m.pDescription,
+                        m.DescriptionByteLength.saturating_sub(1),
+                    );
                     text.push_str(" | ");
                     text.push_str(&String::from_utf8_lossy(bytes));
                 }

@@ -105,7 +105,7 @@
 //
 // Default NVSharpen shader constants:
 // [NIS_BLOCK_WIDTH, NIS_BLOCK_HEIGHT, NIS_THREAD_GROUP_SIZE] = [32, 32, 256]
-// 
+//
 // NIS_UNROLL: default [unroll]
 // NIS_UNROLL_INNER: default NIS_UNROLL, define in case of a compiler error for inner nested loops
 //---------------------------------------------------------------------------------
@@ -251,12 +251,34 @@
 #define NVCLAMP(x) (x)
 #endif
 
+// ArgenLARP: adapted from the existing DLSS/NIS NaN-guard branch.
+// Keep finite signed HDR channels; only invalid channels become zero.
+NVB isFiniteNVF(NVF v)
+{
+#if NIS_HLSL
+    return (asuint(v) & 0x7f800000u) != 0x7f800000u;
+#else
+    return !isnan(v) && !isinf(v);
+#endif
+}
+
+NVF sanitizeFiniteLinear(NVF v)
+{
+    return isFiniteNVF(v) ? clamp(v, NVF(-65504.0f), NVF(65504.0f)) : NVF(0.0f);
+}
+
+NVF3 sanitizeLinearRGB(NVF3 rgba)
+{
+    return NVF3(sanitizeFiniteLinear(rgba.x), sanitizeFiniteLinear(rgba.y), sanitizeFiniteLinear(rgba.z));
+}
+
 NVF getY(NVF3 rgba)
 {
 #if NIS_HDR_MODE == NIS_HDR_MODE_PQ
     return NVF(0.262f) * rgba.x + NVF(0.678f) * rgba.y + NVF(0.0593f) * rgba.z;
 #elif NIS_HDR_MODE == NIS_HDR_MODE_LINEAR
-    return sqrt(NVF(0.2126f) * rgba.x + NVF(0.7152f) * rgba.y + NVF(0.0722f) * rgba.z) * kHDRCompressionFactor;
+    rgba = sanitizeLinearRGB(rgba);
+    return sqrt(max(NVF(0.2126f) * rgba.x + NVF(0.7152f) * rgba.y + NVF(0.0722f) * rgba.z, NVF(0.0f))) * kHDRCompressionFactor;
 #else
     return NVF(0.2126f) * rgba.x + NVF(0.7152f) * rgba.y + NVF(0.0722f) * rgba.z;
 #endif
@@ -795,6 +817,7 @@ void NVScaler(NVU2 blockIdx, NVU threadIdx)
 #endif
 
 #if NIS_HDR_MODE == NIS_HDR_MODE_LINEAR
+            op.xyz = sanitizeLinearRGB(op.xyz);
             const NVF kEps = 1e-4f;
             const NVF kNorm = 1.0f / (NIS_SCALE_FLOAT * kHDRCompressionFactor);
             const NVF opYN = max(opY, 0.0f) * kNorm;
@@ -802,6 +825,7 @@ void NVScaler(NVU2 blockIdx, NVU threadIdx)
             op.x *= corr;
             op.y *= corr;
             op.z *= corr;
+            op.xyz = sanitizeLinearRGB(op.xyz);
 #else
             const NVF corr = opY * (1.0f / NIS_SCALE_FLOAT) - y;
             op.x += corr;
@@ -1000,6 +1024,7 @@ void NVSharpen(NVU2 blockIdx, NVU threadIdx)
             NVF4 op = NVTEX_SAMPLE(in_texture, samplerLinearClamp, coord);
 #endif
 #if NIS_HDR_MODE == NIS_HDR_MODE_LINEAR
+            op.xyz = sanitizeLinearRGB(op.xyz);
             const NVF kEps = 1e-4f * kHDRCompressionFactor * kHDRCompressionFactor;
             NVF newY = p[2][2] + usmY;
             newY = max(newY, 0.0f);
@@ -1008,6 +1033,7 @@ void NVSharpen(NVU2 blockIdx, NVU threadIdx)
             op.x *= corr;
             op.y *= corr;
             op.z *= corr;
+            op.xyz = sanitizeLinearRGB(op.xyz);
 #else
             op.x += usmY;
             op.y += usmY;

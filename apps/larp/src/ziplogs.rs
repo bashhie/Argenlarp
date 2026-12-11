@@ -136,7 +136,21 @@ fn ends_component(rest: &str) -> bool {
             c.is_whitespace()
                 || matches!(
                     c,
-                    '/' | '\\' | '"' | '\'' | '\0' | ':' | ',' | ';' | ')' | ']' | '}' | '<' | '>' | '|' | '?' | '*'
+                    '/' | '\\'
+                        | '"'
+                        | '\''
+                        | '\0'
+                        | ':'
+                        | ','
+                        | ';'
+                        | ')'
+                        | ']'
+                        | '}'
+                        | '<'
+                        | '>'
+                        | '|'
+                        | '?'
+                        | '*'
                 )
         }
     }
@@ -199,7 +213,11 @@ fn redact_profile(input: &str, profile: &str) -> String {
 fn own_profile() -> Option<&'static str> {
     static PROFILE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     PROFILE
-        .get_or_init(|| std::env::var("USERPROFILE").ok().filter(|p| !p.trim().is_empty()))
+        .get_or_init(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|p| !p.trim().is_empty())
+        })
         .as_deref()
 }
 
@@ -223,13 +241,28 @@ mod profile_redaction_tests {
         // only the path Windows gives finds it.
         let profile = r"D:\Profiles\Alice";
         for (input, expected) in [
-            (r"cache D:\Profiles\Alice\AppData\Local\larp", r"cache D:\Profiles\<user>\AppData\Local\larp"),
+            (
+                r"cache D:\Profiles\Alice\AppData\Local\larp",
+                r"cache D:\Profiles\<user>\AppData\Local\larp",
+            ),
             (r"d:/profiles/ALICE/x", r"d:/profiles/<user>/x"),
-            (r#"{"path":"D:\\Profiles\\Alice\\file"}"#, r#"{"path":"D:\\Profiles\\<user>\\file"}"#),
-            ("folder=D:\\Profiles\\Alice\r\nnext", "folder=D:\\Profiles\\<user>\r\nnext"),
-            (r"D:\Profiles\Alice: access denied", r"D:\Profiles\<user>: access denied"),
+            (
+                r#"{"path":"D:\\Profiles\\Alice\\file"}"#,
+                r#"{"path":"D:\\Profiles\\<user>\\file"}"#,
+            ),
+            (
+                "folder=D:\\Profiles\\Alice\r\nnext",
+                "folder=D:\\Profiles\\<user>\r\nnext",
+            ),
+            (
+                r"D:\Profiles\Alice: access denied",
+                r"D:\Profiles\<user>: access denied",
+            ),
             (r"D:\Profiles\Alice", r"D:\Profiles\<user>"),
-            (r"a D:\Profiles\Alice\x b D:/Profiles/Alice/y", r"a D:\Profiles\<user>\x b D:/Profiles/<user>/y"),
+            (
+                r"a D:\Profiles\Alice\x b D:/Profiles/Alice/y",
+                r"a D:\Profiles\<user>\x b D:/Profiles/<user>/y",
+            ),
             (r"left D:\Profiles\Alice.", r"left D:\Profiles\<user>."),
         ] {
             assert_eq!(redact_profile(input, profile), expected);
@@ -266,7 +299,10 @@ mod profile_redaction_tests {
             r"x:\хранилище\<user>\play.log"
         );
         assert_eq!(
-            redact_profile(r"\\server\share\Tést-user\cache", r"\\server\share\Tést-user"),
+            redact_profile(
+                r"\\server\share\Tést-user\cache",
+                r"\\server\share\Tést-user"
+            ),
             r"\\server\share\<user>\cache"
         );
     }
@@ -274,7 +310,10 @@ mod profile_redaction_tests {
     #[test]
     fn a_profile_with_no_folder_above_it_redacts_nothing() {
         for profile in ["", "Alice", r"D:\", "/"] {
-            assert_eq!(redact_profile(r"D:\ Alice D:\Alice", profile), r"D:\ Alice D:\Alice");
+            assert_eq!(
+                redact_profile(r"D:\ Alice D:\Alice", profile),
+                r"D:\ Alice D:\Alice"
+            );
         }
     }
 
@@ -288,7 +327,10 @@ mod profile_redaction_tests {
             r"C:\Users\<user>\x and D:\Profiles\<user>\y"
         );
         // Without a profile folder to go by, the common folders still are.
-        assert_eq!(redact(line, None), r"C:\Users\<user>\x and D:\Profiles\Alice\y");
+        assert_eq!(
+            redact(line, None),
+            r"C:\Users\<user>\x and D:\Profiles\Alice\y"
+        );
         // A profile under `Users` is redacted once, not twice.
         assert_eq!(
             redact(r"C:\Users\Alice\x", Some(r"C:\Users\Alice")),
@@ -464,12 +506,14 @@ fn write_zip(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
         central.extend_from_slice(name_bytes);
 
         // Checked above: the running offset cannot exceed u32::MAX.
-        offset += u32::try_from(local.len() + data.len()).expect("entry size validated before writing");
+        offset +=
+            u32::try_from(local.len() + data.len()).expect("entry size validated before writing");
     }
 
     let cd_offset = offset;
     // Checked above by validate_zip_sizes: fits in u32.
-    let cd_size = u32::try_from(central.len()).expect("central directory size validated before writing");
+    let cd_size =
+        u32::try_from(central.len()).expect("central directory size validated before writing");
     f.write_all(&central)?;
 
     // End of central directory record
@@ -524,7 +568,10 @@ fn controls_file(
     bin_dir: &Path,
     cwd: Option<&Path>,
 ) -> Option<PathBuf> {
-    let explicit = explicit.map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from);
+    let explicit = explicit
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from);
     explicit
         .into_iter()
         .chain([
@@ -541,7 +588,11 @@ fn controls_file(
 /// (`configured`, `larp_core::Config`'s: `LARP_DATA_DIR`, else the user's
 /// folder) as `data`, and without the variable (`env_set`) the folder beside
 /// larp as well, which the launchers point the variable at.
-fn data_dirs(configured: Option<PathBuf>, env_set: bool, root: &Path) -> Vec<(&'static str, PathBuf)> {
+fn data_dirs(
+    configured: Option<PathBuf>,
+    env_set: bool,
+    root: &Path,
+) -> Vec<(&'static str, PathBuf)> {
     let beside = root.join("data");
     match configured {
         Some(dir) if env_set || dir == beside => vec![("data", dir)],
@@ -583,7 +634,12 @@ pub fn run() -> Result<()> {
         add_file("options.ini".to_owned(), &options);
     }
     let explicit = std::env::var("LARP_CONTROLS_INI").ok();
-    if let Some(controls) = controls_file(explicit.as_deref(), root, bin_dir, std::env::current_dir().ok().as_deref()) {
+    if let Some(controls) = controls_file(
+        explicit.as_deref(),
+        root,
+        bin_dir,
+        std::env::current_dir().ok().as_deref(),
+    ) {
         add_file("controls.ini".to_owned(), &controls);
     }
 
@@ -627,7 +683,9 @@ pub fn run() -> Result<()> {
         .map_or(0, |m| m.len())
         .div_ceil(1024);
     println!("Logs zipped ({kb} KB): {}", zip_path.display());
-    println!("Review the ZIP before sharing. File names and other personal information may remain.");
+    println!(
+        "Review the ZIP before sharing. File names and other personal information may remain."
+    );
     Ok(())
 }
 
@@ -744,13 +802,11 @@ mod zip_path_tests {
     #[test]
     fn too_many_entries_are_rejected_instead_of_truncated() {
         // u16::MAX tiny entries: the count still fits, ok.
-        let max_entries: Vec<(&str, usize)> =
-            (0..u16::MAX).map(|_| ("e", 0)).collect();
+        let max_entries: Vec<(&str, usize)> = (0..u16::MAX).map(|_| ("e", 0)).collect();
         assert_eq!(max_entries.len(), usize::from(u16::MAX));
         assert!(validate_zip_sizes(&max_entries).is_ok());
         // One entry more: `entries.len() as u16` would wrap to 0.
-        let over_entries: Vec<(&str, usize)> =
-            (0..=u16::MAX).map(|_| ("e", 0)).collect();
+        let over_entries: Vec<(&str, usize)> = (0..=u16::MAX).map(|_| ("e", 0)).collect();
         let error = validate_zip_sizes(&over_entries).unwrap_err();
         assert!(error.to_string().contains("u16::MAX"), "{error}");
     }
@@ -766,10 +822,7 @@ mod zip_path_tests {
         let big_name = "b".repeat(65_500);
         let entries: Vec<(&str, usize)> = vec![(&big_name, 0); u16::MAX as usize];
         let error = validate_zip_sizes(&entries).unwrap_err();
-        assert!(
-            error.to_string().contains("central directory"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("central directory"), "{error}");
     }
 
     #[test]
@@ -862,7 +915,10 @@ mod encoding_tests {
         std::fs::remove_file(dest).unwrap();
         let central = 30 + name.len();
         for (flags, filename) in [(6, 30), (central + 8, central + 46)] {
-            assert_ne!(u16::from_le_bytes([zip[flags], zip[flags + 1]]) & (1 << 11), 0);
+            assert_ne!(
+                u16::from_le_bytes([zip[flags], zip[flags + 1]]) & (1 << 11),
+                0
+            );
             assert_eq!(&zip[filename..filename + name.len()], name.as_bytes());
         }
     }
@@ -965,21 +1021,42 @@ mod place_tests {
         let cwd = root.join("cwd");
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::write(cwd.join("controls.ini"), "w").unwrap();
-        assert_eq!(controls_file(None, &root, &bin, Some(&cwd)), Some(cwd.join("controls.ini")));
+        assert_eq!(
+            controls_file(None, &root, &bin, Some(&cwd)),
+            Some(cwd.join("controls.ini"))
+        );
         std::fs::write(bin.join("controls.ini"), "a").unwrap();
-        assert_eq!(controls_file(None, &root, &bin, None), Some(bin.join("controls.ini")));
-        assert_eq!(controls_file(None, &root, &bin, Some(&cwd)), Some(bin.join("controls.ini")));
+        assert_eq!(
+            controls_file(None, &root, &bin, None),
+            Some(bin.join("controls.ini"))
+        );
+        assert_eq!(
+            controls_file(None, &root, &bin, Some(&cwd)),
+            Some(bin.join("controls.ini"))
+        );
         std::fs::write(title.join("controls.ini"), "b").unwrap();
-        assert_eq!(controls_file(None, &root, &bin, None), Some(title.join("controls.ini")));
+        assert_eq!(
+            controls_file(None, &root, &bin, None),
+            Some(title.join("controls.ini"))
+        );
         std::fs::write(root.join("controls.ini"), "c").unwrap();
-        assert_eq!(controls_file(None, &root, &bin, None), Some(root.join("controls.ini")));
+        assert_eq!(
+            controls_file(None, &root, &bin, None),
+            Some(root.join("controls.ini"))
+        );
         let elsewhere = root.join("mine.ini");
         std::fs::write(&elsewhere, "d").unwrap();
         let given = format!(" {} ", elsewhere.display());
-        assert_eq!(controls_file(Some(&given), &root, &bin, None), Some(elsewhere.clone()));
+        assert_eq!(
+            controls_file(Some(&given), &root, &bin, None),
+            Some(elsewhere.clone())
+        );
         // A path given that is not there: larp goes on to its own places.
         let missing = root.join("missing.ini").display().to_string();
-        assert_eq!(controls_file(Some(&missing), &root, &bin, None), Some(root.join("controls.ini")));
+        assert_eq!(
+            controls_file(Some(&missing), &root, &bin, None),
+            Some(root.join("controls.ini"))
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -992,12 +1069,24 @@ mod place_tests {
         let user = PathBuf::from("U:/AppData/Local/larp/data");
         assert_eq!(
             data_dirs(Some(user.clone()), false, root),
-            vec![("data", user.clone()), ("data-beside-larp", root.join("data"))]
+            vec![
+                ("data", user.clone()),
+                ("data-beside-larp", root.join("data"))
+            ]
         );
         let set = PathBuf::from("D:/saves");
-        assert_eq!(data_dirs(Some(set.clone()), true, root), vec![("data", set)]);
+        assert_eq!(
+            data_dirs(Some(set.clone()), true, root),
+            vec![("data", set)]
+        );
         // The launchers point the variable beside larp: one folder, once.
-        assert_eq!(data_dirs(Some(root.join("data")), false, root), vec![("data", root.join("data"))]);
-        assert_eq!(data_dirs(None, false, root), vec![("data", root.join("data"))]);
+        assert_eq!(
+            data_dirs(Some(root.join("data")), false, root),
+            vec![("data", root.join("data"))]
+        );
+        assert_eq!(
+            data_dirs(None, false, root),
+            vec![("data", root.join("data"))]
+        );
     }
 }

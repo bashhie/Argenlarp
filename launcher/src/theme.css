@@ -1,0 +1,52 @@
+/* ARGENLARP identity: celeste, deep blue, warm white and restrained sun gold. */
+@font-face {
+  font-family: Archivo;
+  src: url("./fonts/archivo-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --bg: #0c1420;
+  --rail: #0a101a;
+  --surface: #121e2d;
+  --raised: #19283a;
+  --border: #2b3c50;
+  --text: #f2f6fa;
+  --muted: #afbed0;
+  --accent: #8dcff1;
+  --accent-ink: #0a2030;
+  --gold: #f3cd77;
+  --success: #8cd8b6;
+  --warning: #f3cd77;
+  --error: #ffa8a8;
+  --disabled: #74859a;
+  --focus: #b4e5ff;
+  --radius: 14px;
+}
+:root[data-theme="midnight"] {
+  --bg: #10131b;
+  --rail: #090c12;
+  --surface: #181d28;
+  --raised: #222a39;
+  --border: #354054;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eff4f8;
+  --rail: #e4edf4;
+  --surface: #ffffff;
+  --raised: #e9f0f6;
+  --border: #c2d0dd;
+  --text: #142a40;
+  --muted: #4a6175;
+  --accent: #166b99;
+  --accent-ink: #fff;
+  --gold: #805a0c;
+  --success: #176644;
+  --warning: #845b08;
+  --error: #b62c35;
+  --disabled: #687b8c;
+  --focus: #166b99;
+}

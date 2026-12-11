@@ -164,7 +164,7 @@ impl Tally {
 /// The optional checks after emission, one set per thread.
 struct Checks {
     validator: Option<Validator>,
-    host: Option<(Host, emit::HostShader)>,
+    host: Option<std::sync::Arc<(Host, emit::HostShader)>>,
 }
 
 pub fn run(
@@ -191,11 +191,19 @@ pub fn run(
                 .map_or("dxil.dll".into(), |p| p.display().to_string())
         );
     }
-    if pipelines {
-        Host::new().map_err(anyhow::Error::msg)?;
-    }
-    let threads =
-        jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+    // VODKA v0.5.2: D3D12 devices are free-threaded. Keep one device and
+    // stub for the entire batch instead of recreating one per worker/file.
+    let host = if pipelines {
+        Some(std::sync::Arc::new((
+            Host::new().map_err(anyhow::Error::msg)?,
+            host::stub_ps(),
+        )))
+    } else {
+        None
+    };
+    let threads = jobs
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
+        .max(1);
     let seen = Mutex::new(HashSet::new());
     let total = Mutex::new(Tally::default());
     for root in &paths {
@@ -227,9 +235,7 @@ pub fn run(
                             validator: validate
                                 .then(|| Validator::load(dll.as_deref()).ok())
                                 .flatten(),
-                            host: pipelines
-                                .then(|| Host::new().ok().map(|h| (h, host::stub_ps())))
-                                .flatten(),
+                            host: host.clone(),
                         };
                         while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                             translate(job, entry.path(), &seen, &mut t, &mut checks);
@@ -372,23 +378,36 @@ fn translate_programs(
         // A pixel program whose killed lanes go on with their quad and does not translate so:
         // once more with them leaving at the kill, as `emit::translate` does
         // (`structure::without_live_quads`).
-        let mut first = Tally { list: t.list, ..Tally::default() };
+        let mut first = Tally {
+            list: t.list,
+            ..Tally::default()
+        };
         let emitted = translate_program(container, hash, &p, example, &mut first, checks);
         let quads = || {
-            larp_shader::spill::build(&p).is_ok_and(|q| !structure::live_quad_sources(&q).is_empty())
+            larp_shader::spill::build(&p)
+                .is_ok_and(|q| !structure::live_quad_sources(&q).is_empty())
         };
         if emitted || !quads() {
             t.merge(first);
             continue;
         }
-        let mut again = Tally { list: t.list, ..Tally::default() };
-        if structure::without_live_quads(|| translate_program(container, hash, &p, example, &mut again, checks)) {
+        let mut again = Tally {
+            list: t.list,
+            ..Tally::default()
+        };
+        if structure::without_live_quads(|| {
+            translate_program(container, hash, &p, example, &mut again, checks)
+        }) {
             again.live_quads_before += 1;
             if again.list {
                 // (the reason, and where: the example's offset)
-                let why = first.failed.iter().next().map_or(String::new(), |(why, (_, e))| {
-                    format!("{why}{}", e.rfind(" at 0x").map_or("", |at| &e[at..]))
-                });
+                let why = first
+                    .failed
+                    .iter()
+                    .next()
+                    .map_or(String::new(), |(why, (_, e))| {
+                        format!("{why}{}", e.rfind(" at 0x").map_or("", |at| &e[at..]))
+                    });
                 again.lines.push(format!(
                     "{} {:?}  killed lanes leave at the kill, as before (going on with their quad: {why})",
                     example(),
@@ -498,7 +517,10 @@ fn translate_program(
                             t.lds_meetings[0] += made as usize;
                             t.lds_meetings[1] += left as usize;
                             if t.list {
-                                t.lines.push(format!("{}  LDS meetings: {made} made, {left} left out", label()));
+                                t.lines.push(format!(
+                                    "{}  LDS meetings: {made} made, {left} left out",
+                                    label()
+                                ));
                             }
                         }
                         // As the layer does, our own code in place of
@@ -508,7 +530,11 @@ fn translate_program(
                         if let Some(file) = replaced {
                             t.replaced += 1;
                             if t.list {
-                                t.lines.push(format!("{}  replaced by {}", label(), file.display()));
+                                t.lines.push(format!(
+                                    "{}  replaced by {}",
+                                    label(),
+                                    file.display()
+                                ));
                             }
                         }
                         check(shader, t, checks, label);
@@ -531,15 +557,20 @@ fn translate_program(
     }
     if !emitted && let Some(stage) = shader_replace::stage_name(p.stage) {
         // As the layer does: a replacement with an interface of its own made from the layout.
-        let replaced = shader_replace::without_translation(hash, stage, p).and_then(|mut shader| {
-            shader_replace::apply(hash, stage, &mut shader).map(|file| (shader, file))
-        });
+        let replaced =
+            shader_replace::without_translation(hash, stage, p).and_then(|mut shader| {
+                shader_replace::apply(hash, stage, &mut shader).map(|file| (shader, file))
+            });
         match replaced {
             Some((shader, file)) => {
                 t.replaced += 1;
                 let label = || format!("{} {:?}", example(), p.stage);
                 if t.list {
-                    t.lines.push(format!("{}  replaced without a translation by {}", label(), file.display()));
+                    t.lines.push(format!(
+                        "{}  replaced without a translation by {}",
+                        label(),
+                        file.display()
+                    ));
                 }
                 check(shader, t, checks, label);
             }
@@ -572,7 +603,8 @@ fn check(
         ));
     }
     if t.list && shader.root_srvs.contains(&emit::SLOT_SHIFTS) {
-        t.lines.push(format!("{}  adds raw view shifts (t253)", label()));
+        t.lines
+            .push(format!("{}  adds raw view shifts (t253)", label()));
     }
     // `LARP_EMIT_DUMP` with `--list`: every emitted shader as a file.
     if t.list
@@ -587,7 +619,8 @@ fn check(
             &shader.dxil,
         );
     }
-    if let Some((h, stub_ps)) = &checks.host {
+    if let Some(shared) = &checks.host {
+        let (h, stub_ps) = shared.as_ref();
         let made = match shader.stage {
             HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
             HwStage::Cs => h.compute_pipeline(&shader).map(drop),

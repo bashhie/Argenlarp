@@ -16,12 +16,15 @@
 //! our null command-list limits keep from running.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::collections::HashMap;
 use std::mem::offset_of;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+#[cfg(feature = "diagnostics")]
+use std::{collections::HashMap, sync::Mutex};
 
 use crate::object::{self, E_INVALIDARG, HRESULT, Iid, Object, PIPELINE, Table, This, guid};
 use crate::resource::PAGEABLE_IIDS;
+
+mod interner;
 
 const PIPELINE_IIDS: [Iid; 4] = [
     guid(
@@ -62,8 +65,12 @@ pub(crate) struct Shader {
     pub(crate) hash: String,
     container: Vec<u8>,
     translated: OnceLock<Option<Translated>>,
+    /// The compatible original, loaded only when a replacement is refused.
+    unreplaced: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
+    /// Builder classification belongs to the shared container, not each PSO.
+    builder: OnceLock<bool>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -73,11 +80,38 @@ impl std::fmt::Debug for Shader {
 }
 
 /// Every container seen, by full content hash.
-static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
+static SHADERS: interner::Shaders = interner::Shaders::new();
+
+pub(crate) fn inspect_shaders() -> Option<crate::inspection::Table<crate::inspection::ShaderRecord>>
+{
+    use crate::inspection::{MAX_RECORDS, ShaderRecord, Table};
+    let (total, sample) = SHADERS.sample(MAX_RECORDS)?;
+    let mut records: Vec<_> = sample
+        .iter()
+        .map(|shader| {
+            let translated = shader.translated.get();
+            ShaderRecord {
+                hash: shader.hash.clone(),
+                stage: shader.stage,
+                container_bytes: shader.container.len(),
+                translated: translated.map(Option::is_some),
+                dxil_bytes: translated
+                    .and_then(Option::as_ref)
+                    .map(|t| t.host.dxil.len()),
+                replacement: translated.and_then(Option::as_ref).map(|t| t.replaced),
+            }
+        })
+        .collect();
+    records.sort_by(|a, b| a.hash.cmp(&b.hash));
+    Some(Table { total, records })
+}
+
+pub(crate) use make::inspect_pipelines;
 
 /// For the memory lines: containers kept and their bytes, translations
 /// kept and the bytes of their host code. None of them is ever let go.
-static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+static KEPT: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// What the shader table keeps in memory: containers and their bytes,
 /// translations and their bytes.
@@ -99,160 +133,198 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
 
 /// `full` was computed from these bytes, not from a pipeline's short recorded name.
 fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<Shader> {
-    let mut shaders = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
-    shaders
-        .get_or_insert_with(HashMap::new)
-        .entry(*full.as_bytes())
-        .or_insert_with(|| {
-            KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
-            Arc::new(Shader {
-                stage,
-                hash: full.to_hex()[..16].to_owned(),
-                container: bytes.to_vec(),
-                translated: OnceLock::new(),
-                quad: OnceLock::new(),
-            })
+    SHADERS.get_or_insert(stage, *full.as_bytes(), || {
+        KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        Arc::new(Shader {
+            stage,
+            hash: full.to_hex()[..16].to_owned(),
+            container: bytes.to_vec(),
+            translated: OnceLock::new(),
+            unreplaced: OnceLock::new(),
+            quad: OnceLock::new(),
+            builder: OnceLock::new(),
         })
-        .clone()
+    })
 }
 
 /// A translated shader and the console resources its code reads.
 pub(crate) struct Translated {
     pub(crate) host: larp_shader::emit::HostShader,
     pub(crate) used: Vec<larp_shader::UsedResource>,
-    /// Whether the shader's code can store to buffer memory ([`stores`]);
+    /// Whether the shader's code can store to buffer memory ([`program_writes`]);
     /// true when its code is not known.
     pub(crate) stores: bool,
-    /// Whether it can store through raw addresses ([`stores_by_address`]);
+    /// Whether it can store through raw addresses ([`program_writes`]);
     /// true when its code is not known.
     pub(crate) stores_by_address: bool,
     /// Whether it can store to textures through unordered access
-    /// ([`stores_images`]); true when its code is not known.
+    /// ([`program_writes`]); true when its code is not known.
     pub(crate) stores_images: bool,
     /// A compute program's thread-group size on the console (`numthreads`;
     /// a host group runs one console group, whatever its own size).
     pub(crate) threads: Option<[u32; 3]>,
     /// Its code is a replacement's (`crate::shader_replace`), not the translation's.
     pub(crate) replaced: bool,
+    /// Bind classification is immutable and shared by every PSO using this
+    /// exact translation (including distinct original/replacement variants).
+    plan: OnceLock<Arc<host::Plan>>,
+}
+
+impl Translated {
+    pub(crate) fn plan(&self) -> Arc<host::Plan> {
+        self.plan
+            .get_or_init(|| Arc::new(host::Plan::of(self)))
+            .clone()
+    }
 }
 
 impl Shader {
+    /// VODKA v0.5.2: recover from stale/foreign replacement packs without
+    /// mutating shared shader state or removing any cache/replacement files.
+    pub(crate) fn unreplaced_translated(&self) -> Option<&Translated> {
+        let normal = self.translated()?;
+        if !normal.replaced {
+            return Some(normal);
+        }
+        timed(&self.unreplaced, || {
+            match translate(&self.container, false) {
+                Ok(t) => {
+                    KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    KEPT[3].fetch_add(
+                        t.host.dxil.len() as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                    Some(t)
+                }
+                Err(error) => {
+                    tracing::warn!(hash = %self.hash, %error, "replacement refused and original shader does not translate");
+                    None
+                }
+            }
+        })
+    }
+
     /// The translation, made on first use; a shader that does not
     /// translate is logged once.
     pub(crate) fn translated(&self) -> Option<&Translated> {
-        timed(
-            &self.translated,
-            || {
-                let zone = larp_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
-                let mut done = translate(&self.container, false);
-                drop(zone);
-                // A program that does not translate, with a replacement whose interface is made
-                // from the console layout (`shader_replace::without_translation`).
-                let mut without = false;
-                if let Err(e) = &done
-                    && let Some(t) = untranslated(&self.container, &self.hash, self.stage)
-                {
-                    tracing::debug!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        error = %e,
-                        "shader: does not translate, its replacement is used without a translation"
-                    );
-                    done = Ok(t);
-                    without = true;
-                }
-                // `LARP_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
-                // translated (`.dxil`), by the hash crash reports name it with
-                if let Some(dir) = std::env::var_os("LARP_SHADER_SAVE") {
-                    let dir = std::path::PathBuf::from(dir);
-                    let _ = std::fs::create_dir_all(&dir);
-                    let stem = format!("{}.{}", self.hash, self.stage);
-                    let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
-                    if let Ok(t) = &done {
-                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
-                    }
-                }
-                // Our own code for the program in place of the translation's, its bindings the
-                // translation's (`shader_replace`); after the save, which keeps the translator's
-                // output.
-                match &mut done {
-                    Ok(t) => {
-                        let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
-                        t.replaced = applied.is_some();
-                        if without && applied.is_none() {
-                            done = Err("it does not translate, and its replacement was refused".to_owned());
-                        }
-                    }
-                    Err(_) => crate::shader_replace::untranslated(&self.hash, self.stage),
-                }
+        timed(&self.translated, || {
+            let zone = larp_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
+            let mut done = translate(&self.container, false);
+            drop(zone);
+            // A program that does not translate, with a replacement whose interface is made
+            // from the console layout (`shader_replace::without_translation`).
+            let mut without = false;
+            if let Err(e) = &done
+                && let Some(t) = untranslated(&self.container, &self.hash, self.stage)
+            {
+                tracing::debug!(
+                    stage = self.stage,
+                    hash = %self.hash,
+                    error = %e,
+                    "shader: does not translate, its replacement is used without a translation"
+                );
+                done = Ok(t);
+                without = true;
+            }
+            // `LARP_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
+            // translated (`.dxil`), by the hash crash reports name it with
+            if let Some(dir) = std::env::var_os("LARP_SHADER_SAVE") {
+                let dir = std::path::PathBuf::from(dir);
+                let _ = std::fs::create_dir_all(&dir);
+                let stem = format!("{}.{}", self.hash, self.stage);
+                let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
                 if let Ok(t) = &done {
-                    crate::halves::translated(&self.hash, self.stage, &t.host);
-                    #[cfg(feature = "diagnostics")]
-                    if let [made, left] = t.host.lds_meetings
-                        && made + left > 0
-                    {
-                        use std::sync::atomic::Ordering::Relaxed;
-                        LDS_MEETINGS[0].fetch_add(1, Relaxed);
-                        LDS_MEETINGS[1].fetch_add(u64::from(made), Relaxed);
-                        LDS_MEETINGS[2].fetch_add(u64::from(left), Relaxed);
-                        tracing::debug!(
+                    let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
+                }
+            }
+            // Our own code for the program in place of the translation's, its bindings the
+            // translation's (`shader_replace`); after the save, which keeps the translator's
+            // output.
+            match &mut done {
+                Ok(t) => {
+                    let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
+                    t.replaced = applied.is_some();
+                    if without && applied.is_none() {
+                        done = Err(
+                            "it does not translate, and its replacement was refused".to_owned()
+                        );
+                    }
+                }
+                Err(_) => crate::shader_replace::untranslated(&self.hash, self.stage),
+            }
+            if let Ok(t) = &done {
+                crate::halves::translated(&self.hash, self.stage, &t.host);
+                #[cfg(feature = "diagnostics")]
+                if let [made, left] = t.host.lds_meetings
+                    && made + left > 0
+                {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    LDS_MEETINGS[0].fetch_add(1, Relaxed);
+                    LDS_MEETINGS[1].fetch_add(u64::from(made), Relaxed);
+                    LDS_MEETINGS[2].fetch_add(u64::from(left), Relaxed);
+                    tracing::debug!(
                             hash = %self.hash,
                             made,
                             left,
-                            "console waves in two host waves: LDS meetings made, and left out where no LDS write lies \
-                             since they met"
-                        );
-                    }
-                    KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
-                }
-                match &done {
-                    Ok(t) => tracing::trace!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        user_data = t.host.user_data.len(),
-                        samplers = t.host.samplers.len(),
-                        "shader: translated"
-                    ),
-                    Err(e) => tracing::warn!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        error = %e,
-                        "shader: does not translate, its pipelines' draws are dropped"
-                    ),
-                }
-                if let Some(e) = larp_shader::emit::live_quads_fell_back() {
-                    tracing::debug!(
-                        hash = %self.hash,
-                        error = %e,
-                        "killed lanes: leave at the kill in this program, which does not translate with them going on \
-                         with their quad"
+                        "console waves in two host waves: LDS meetings made, and left out where no LDS write lies \
+                         since they met"
                     );
                 }
-                #[cfg(feature = "diagnostics")]
-                if done.is_ok() && self.stage == "pixel" {
-                    let kills = larp_shader::emit::live_quad_kills(&self.container);
-                    if kills > 0 {
-                        use std::sync::atomic::Ordering::Relaxed;
-                        LIVE_QUADS[0].fetch_add(1, Relaxed);
-                        LIVE_QUADS[1].fetch_add(kills as u64, Relaxed);
-                        tracing::trace!(hash = %self.hash, kills, "killed lanes go on with their quad");
-                    }
-                }
-                #[cfg(feature = "diagnostics")]
-                if done.is_ok() {
+                KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                KEPT[3].fetch_add(
+                    t.host.dxil.len() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+            match &done {
+                Ok(t) => tracing::trace!(
+                    stage = self.stage,
+                    hash = %self.hash,
+                    user_data = t.host.user_data.len(),
+                    samplers = t.host.samplers.len(),
+                    "shader: translated"
+                ),
+                Err(e) => tracing::warn!(
+                    stage = self.stage,
+                    hash = %self.hash,
+                    error = %e,
+                    "shader: does not translate, its pipelines' draws are dropped"
+                ),
+            }
+            if let Some(e) = larp_shader::emit::live_quads_fell_back() {
+                tracing::debug!(
+                        hash = %self.hash,
+                        error = %e,
+                    "killed lanes: leave at the kill in this program, which does not translate with them going on \
+                     with their quad"
+                );
+            }
+            #[cfg(feature = "diagnostics")]
+            if done.is_ok() && self.stage == "pixel" {
+                let kills = larp_shader::emit::live_quad_kills(&self.container);
+                if kills > 0 {
                     use std::sync::atomic::Ordering::Relaxed;
-                    for (k, n) in larp_shader::emit::lane_reads(&self.container).into_iter().enumerate() {
-                        if n > 0 {
-                            LANE_READS[2 * k].fetch_add(1, Relaxed);
-                            LANE_READS[2 * k + 1].fetch_add(n as u64, Relaxed);
-                        }
+                    LIVE_QUADS[0].fetch_add(1, Relaxed);
+                    LIVE_QUADS[1].fetch_add(kills as u64, Relaxed);
+                    tracing::trace!(hash = %self.hash, kills, "killed lanes go on with their quad");
+                }
+            }
+            #[cfg(feature = "diagnostics")]
+            if done.is_ok() {
+                use std::sync::atomic::Ordering::Relaxed;
+                for (k, n) in larp_shader::emit::lane_reads(&self.container)
+                    .into_iter()
+                    .enumerate()
+                {
+                    if n > 0 {
+                        LANE_READS[2 * k].fetch_add(1, Relaxed);
+                        LANE_READS[2 * k + 1].fetch_add(n as u64, Relaxed);
                     }
                 }
-                done.ok()
-            },
-        )
+            }
+            done.ok()
+        })
     }
 
     /// A pixel program's quad mask variant, made on first use: its translation
@@ -263,47 +335,44 @@ impl Shader {
     /// replacement's (a replacement has no variant): its draws with a quad
     /// sample mask are drawn whole. Each is said once.
     pub(crate) fn quad_translated(&self) -> Option<&Translated> {
-        timed(
-            &self.quad,
-            || {
-                if self.stage != "pixel" || self.translated()?.replaced {
-                    if self.stage == "pixel" {
-                        tracing::warn!(
+        timed(&self.quad, || {
+            if self.stage != "pixel" || self.translated()?.replaced {
+                if self.stage == "pixel" {
+                    tracing::warn!(
                             hash = %self.hash,
-                            "quad mask variant: none for a replaced pixel program, its draws with a quad sample \
-                             mask are drawn whole"
-                        );
-                    }
-                    return None;
+                        "quad mask variant: none for a replaced pixel program, its draws with a quad sample \
+                         mask are drawn whole"
+                    );
                 }
-                let zone = larp_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
-                let done = translate(&self.container, true);
-                drop(zone);
-                match done {
-                    Ok(t) => {
-                        let first = depth_first(&self.container);
-                        let stores = t.stores || t.stores_images;
-                        tracing::trace!(
-                            hash = %self.hash,
-                            depth_tested_first_on_the_console = first,
-                            stores,
-                            "quad mask variant: translated"
-                        );
-                        #[cfg(feature = "diagnostics")]
-                        crate::draw::quad_variant_translated(first, stores);
-                        Some(t)
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            hash = %self.hash,
-                            error = %e,
-                            "quad mask variant: does not translate, draws with a quad sample mask are drawn whole"
-                        );
-                        None
-                    }
+                return None;
+            }
+            let zone = larp_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
+            let done = translate(&self.container, true);
+            drop(zone);
+            match done {
+                Ok(t) => {
+                    let first = depth_first(&self.container);
+                    let stores = t.stores || t.stores_images;
+                    tracing::trace!(
+                        hash = %self.hash,
+                        depth_tested_first_on_the_console = first,
+                        stores,
+                        "quad mask variant: translated"
+                    );
+                    #[cfg(feature = "diagnostics")]
+                    crate::draw::quad_variant_translated(first, stores);
+                    Some(t)
                 }
-            },
-        )
+                Err(e) => {
+                    tracing::warn!(
+                        hash = %self.hash,
+                        error = %e,
+                        "quad mask variant: does not translate, draws with a quad sample mask are drawn whole"
+                    );
+                    None
+                }
+            }
+        })
     }
 }
 
@@ -317,7 +386,10 @@ pub(crate) static TRANSLATION_NS: [std::sync::atomic::AtomicU64; 2] =
 
 /// `cell`'s translation, made by `init` on first use, its time counted in
 /// [`TRANSLATION_NS`] unless it was there already.
-fn timed(cell: &OnceLock<Option<Translated>>, init: impl FnOnce() -> Option<Translated>) -> Option<&Translated> {
+fn timed(
+    cell: &OnceLock<Option<Translated>>,
+    init: impl FnOnce() -> Option<Translated>,
+) -> Option<&Translated> {
     if let Some(t) = cell.get() {
         return t.as_ref();
     }
@@ -372,6 +444,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stores_images: false,
         threads: None,
         replaced: false,
+        plan: OnceLock::new(),
     }));
     Some(Arc::new(Shader {
         stage: "pixel",
@@ -379,7 +452,9 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         hash: format!("{}-quad-mask", first.hash),
         container: Vec::new(),
         translated,
+        unreplaced: OnceLock::new(),
         quad: OnceLock::new(),
+        builder: OnceLock::new(),
     }))
 }
 
@@ -391,7 +466,12 @@ fn untranslated(container: &[u8], hash: &str, stage: &str) -> Option<Translated>
     let c = Container::parse(container).ok()?;
     let programs = larp_shader::native_programs(c.part(FourCC::DXIL)?.data).ok()?;
     use larp_shader::HwStage;
-    let native = programs.iter().find(|p| matches!(p.stage, HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs))?;
+    let native = programs.iter().find(|p| {
+        matches!(
+            p.stage,
+            HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs
+        )
+    })?;
     let host = crate::shader_replace::without_translation(hash, stage, native)?;
     Some(native_half(host, programs))
 }
@@ -416,11 +496,24 @@ fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> 
 }
 
 /// [`Translated`] of `host` and the console programs of its container.
-fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::NativeProgram>) -> Translated {
+fn native_half(
+    host: larp_shader::emit::HostShader,
+    programs: Vec<larp_shader::NativeProgram>,
+) -> Translated {
     use larp_shader::HwStage;
-    let stores = programs.is_empty() || programs.iter().any(stores);
-    let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
-    let stores_images = programs.is_empty() || programs.iter().any(stores_images);
+    let mut writes = Writes::default();
+    if programs.is_empty() {
+        writes = Writes::UNKNOWN;
+    }
+    for program in &programs {
+        let next = program_writes(&program.code);
+        writes.buffer |= next.buffer;
+        writes.address |= next.address;
+        writes.image |= next.image;
+        if writes == Writes::UNKNOWN {
+            break;
+        }
+    }
     let threads = programs.iter().find_map(|p| match p.io {
         larp_shader::native::StageIo::Cs(cs) => Some(cs.threads),
         _ => None,
@@ -435,7 +528,16 @@ fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::N
         })
         .map(|p| p.used)
         .unwrap_or_default();
-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false }
+    Translated {
+        host,
+        used,
+        stores: writes.buffer,
+        stores_by_address: writes.address,
+        stores_images: writes.image,
+        threads,
+        replaced: false,
+        plan: OnceLock::new(),
+    }
 }
 
 /// The console's ray-tracing structure builder (`XboxBvhBuilder.dll`; its programs are the
@@ -450,12 +552,14 @@ fn of_builder(shaders: &[Arc<Shader>]) -> bool {
     if shader.stage != "compute" {
         return false;
     }
-    let Ok(c) = Container::parse(&shader.container) else {
-        return false;
-    };
-    c.part(FourCC::DXIL)
-        .and_then(|part| larp_shader::native_programs(part.data).ok())
-        .is_some_and(|programs| programs.iter().any(larp_shader::spill::is_spilled))
+    *shader.builder.get_or_init(|| {
+        let Ok(c) = Container::parse(&shader.container) else {
+            return false;
+        };
+        c.part(FourCC::DXIL)
+            .and_then(|part| larp_shader::native_programs(part.data).ok())
+            .is_some_and(|programs| programs.iter().any(larp_shader::spill::is_spilled))
+    })
 }
 
 /// Whether the title's pipeline `this` is one of the structure builder's.
@@ -463,67 +567,71 @@ pub(crate) fn is_builder(this: This) -> bool {
     !this.is_null() && pipeline(this).builder
 }
 
-/// Whether a console program can store to buffer memory: it has a buffer,
-/// typed-buffer, scalar-memory, flat or global store or atomic, or code
-/// that is not all known (an instruction of those kinds outside our table,
-/// an indirect jump, code that does not decode). Stores to textures
-/// (image instructions) and to the program's own scratch memory do not
-/// count: neither reaches a buffer's host copy. After upstream #413,
-/// which leaves scalar-memory stores out and counts image stores.
-fn stores(program: &larp_shader::NativeProgram) -> bool {
-    use larp_shader::gfx10::{Encoding, decode};
-    let Ok(code) = decode(&program.code) else {
-        return true;
-    };
-    code.iter().any(|i| {
-        let name = i.name();
-        match i.encoding {
-            Encoding::Mubuf
-            | Encoding::Mtbuf
-            | Encoding::Smem
-            | Encoding::Flat
-            | Encoding::Global => name.is_none_or(|n| {
-                (n.contains("store") || n.contains("atomic")) && !n.contains("scratch")
-            }),
-            Encoding::Sop1 => name.is_none_or(|n| matches!(n, "s_setpc_b64" | "s_swappc_b64")),
-            _ => false,
-        }
-    })
+/// The three write classifications share one control-flow-aware decode. Unknown
+/// code stays conservative; an indirect jump affects buffer/address writes,
+/// while only image operations affect image writes, as in the separate walks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Writes {
+    buffer: bool,
+    address: bool,
+    image: bool,
 }
 
-/// Whether a console program can store to a texture through unordered
-/// access: an image store or atomic, or code that does not decode. With
-/// [`stores`] these are all of a program's unordered-access writes.
-fn stores_images(program: &larp_shader::NativeProgram) -> bool {
-    use larp_shader::gfx10::{Encoding, decode};
-    let Ok(code) = decode(&program.code) else {
-        return true;
+impl Writes {
+    const UNKNOWN: Self = Self {
+        buffer: true,
+        address: true,
+        image: true,
     };
-    code.iter().any(|i| {
-        matches!(i.encoding, Encoding::Mimg) && i.name().is_none_or(|n| n.contains("store") || n.contains("atomic"))
-    })
-}
 
-/// Whether a console program can store through a raw address (title
-/// memory by address, `memory.rs`): a flat, global or scalar-memory store
-/// or atomic, or code that is not all known. A program that reads by
-/// address and stores only through its views writes no copy of title
-/// memory by address.
-fn stores_by_address(program: &larp_shader::NativeProgram) -> bool {
-    use larp_shader::gfx10::{Encoding, decode};
-    let Ok(code) = decode(&program.code) else {
-        return true;
-    };
-    code.iter().any(|i| {
-        let name = i.name();
-        match i.encoding {
-            Encoding::Smem | Encoding::Flat | Encoding::Global => {
-                name.is_none_or(|n| (n.contains("store") || n.contains("atomic")) && !n.contains("scratch"))
+    fn instruction(&mut self, encoding: larp_shader::gfx10::Encoding, name: Option<&str>) {
+        use larp_shader::gfx10::Encoding;
+        let store = || name.is_none_or(|n| n.contains("store") || n.contains("atomic"));
+        match encoding {
+            Encoding::Mubuf | Encoding::Mtbuf => {
+                self.buffer |= store() && name.is_none_or(|n| !n.contains("scratch"));
             }
-            Encoding::Sop1 => name.is_none_or(|n| matches!(n, "s_setpc_b64" | "s_swappc_b64")),
-            _ => false,
+            Encoding::Smem | Encoding::Flat | Encoding::Global => {
+                let writes = store() && name.is_none_or(|n| !n.contains("scratch"));
+                self.buffer |= writes;
+                self.address |= writes;
+            }
+            Encoding::Sop1 => {
+                let unknown = name.is_none_or(|n| matches!(n, "s_setpc_b64" | "s_swappc_b64"));
+                self.buffer |= unknown;
+                self.address |= unknown;
+            }
+            Encoding::Mimg => self.image |= store(),
+            _ => {}
         }
-    })
+    }
+}
+
+fn program_writes(bytes: &[u8]) -> Writes {
+    use larp_shader::gfx10::{Encoding, decode};
+    let Ok(code) = decode(bytes) else {
+        return Writes::UNKNOWN;
+    };
+    let mut writes = Writes::default();
+    for i in &code {
+        // Arithmetic, control and LDS instructions need no opcode-name lookup.
+        if matches!(
+            i.encoding,
+            Encoding::Mubuf
+                | Encoding::Mtbuf
+                | Encoding::Smem
+                | Encoding::Flat
+                | Encoding::Global
+                | Encoding::Sop1
+                | Encoding::Mimg
+        ) {
+            writes.instruction(i.encoding, i.name());
+        }
+        if writes == Writes::UNKNOWN {
+            break;
+        }
+    }
+    writes
 }
 
 #[repr(C)]
@@ -590,7 +698,10 @@ pub(crate) fn quad_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
         return None;
     }
     let p = pipeline(this);
-    make::ready(p.quad.get_or_init(|| make::shared(make::Pending::quad_of(&p.host))))
+    make::ready(
+        p.quad
+            .get_or_init(|| make::shared(make::Pending::quad_of(&p.host))),
+    )
 }
 
 /// Host pipelines queued and not made yet.
@@ -603,7 +714,12 @@ pub(crate) fn making() -> u64 {
 /// translation and the driver's compile), and queued and not made yet.
 pub(crate) fn host_counts() -> [u64; 4] {
     use std::sync::atomic::Ordering::Relaxed;
-    [blobs::MADE.load(Relaxed), blobs::LOADED.load(Relaxed), make::making_now(), make::waiting()]
+    [
+        blobs::MADE.load(Relaxed),
+        blobs::LOADED.load(Relaxed),
+        make::making_now(),
+        make::waiting(),
+    ]
 }
 
 pub(crate) fn profile(sample: &mut crate::performance::Sample) {
@@ -706,7 +822,10 @@ pub(crate) fn note_why_of(this: This, why: String) {
         line
     });
     let mut drops = DROPS.lock().unwrap_or_else(|e| e.into_inner());
-    *drops.get_or_insert_with(HashMap::new).entry(why).or_default() += 1;
+    *drops
+        .get_or_insert_with(HashMap::new)
+        .entry(why)
+        .or_default() += 1;
 }
 
 /// The drops counted since the last call, most first (diagnostics).
@@ -1036,13 +1155,15 @@ pub(crate) fn blobs_report() {
 /// Pixel programs translated (or taken from the cache) whose killed lanes go on with their
 /// quad, and their kills (`larp_shader::emit::live_quad_kills`).
 #[cfg(feature = "diagnostics")]
-static LIVE_QUADS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static LIVE_QUADS: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// Compute programs translated (or taken from the cache), not replaced, whose console waves run
 /// as two host waves that meet around their LDS accesses, with their meetings made and left out
 /// (`larp_shader::emit::HostShader::lds_meetings`).
 #[cfg(feature = "diagnostics")]
-static LDS_MEETINGS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+static LDS_MEETINGS: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// The diagnostics report's line of [`LDS_MEETINGS`].
 #[cfg(feature = "diagnostics")]
@@ -1062,7 +1183,8 @@ pub(crate) fn lds_meetings_report() {
 /// those instructions, by kind (`larp_shader::emit::lane_reads`): pixel reads within a quad,
 /// compute samples with implicit derivatives, `ds_bpermute_b32` in a compute wave of 64.
 #[cfg(feature = "diagnostics")]
-static LANE_READS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+static LANE_READS: [std::sync::atomic::AtomicU64; 6] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 /// The diagnostics report's line of [`LANE_READS`].
 #[cfg(feature = "diagnostics")]
@@ -1128,5 +1250,239 @@ mod stream_tests {
         // Checked arithmetic still rejects wrapped offsets and ends.
         assert_eq!(subobject_end(usize::MAX, 8, 4, usize::MAX), None);
         assert_eq!(subobject_end(usize::MAX - 3, 8, 4, usize::MAX), None);
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::{Shader, Writes, of_builder, program_writes, shader};
+    use larp_shader::gfx10::{Encoding, Instruction};
+
+    #[test]
+    fn combined_write_classification_matches_original_predicates_for_all_opcodes() {
+        use Encoding::*;
+        for encoding in [
+            Sop2, Sopk, Sop1, Sopc, Sopp, Smem, Vop2, Vop1, Vopc, Vop3, Vop3p, Vintrp, Ds, Mubuf,
+            Mtbuf, Mimg, Exp, Flat, Global, Scratch,
+        ] {
+            for opcode in 0..=1023 {
+                let i = Instruction {
+                    offset: 0,
+                    encoding,
+                    opcode,
+                    words: Vec::new(),
+                };
+                let name = i.name();
+                // The original independent classifications, retained as a reference.
+                let memory = name.is_none_or(|n| {
+                    (n.contains("store") || n.contains("atomic")) && !n.contains("scratch")
+                });
+                let indirect = name.is_none_or(|n| matches!(n, "s_setpc_b64" | "s_swappc_b64"));
+                let expected = Writes {
+                    buffer: match encoding {
+                        Mubuf | Mtbuf | Smem | Flat | Global => memory,
+                        Sop1 => indirect,
+                        _ => false,
+                    },
+                    address: match encoding {
+                        Smem | Flat | Global => memory,
+                        Sop1 => indirect,
+                        _ => false,
+                    },
+                    image: encoding == Mimg
+                        && name.is_none_or(|n| n.contains("store") || n.contains("atomic")),
+                };
+                let mut actual = Writes::default();
+                actual.instruction(encoding, name);
+                assert_eq!(actual, expected, "{encoding:?} {opcode} {name:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn write_decode_is_conservative_and_ignores_unreachable_embedded_data() {
+        assert_eq!(program_writes(&[0]), Writes::UNKNOWN);
+        assert_eq!(program_writes(&[]), Writes::UNKNOWN);
+        let mut code = 0xBF81_0000u32.to_le_bytes().to_vec(); // s_endpgm
+        code.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(program_writes(&code), Writes::default());
+        let branched: Vec<u8> = [
+            0xBF85_0002u32,
+            0x0600_0200,
+            0xBF81_0000,
+            0x0E00_0200,
+            0xBF81_0000,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+        assert_eq!(program_writes(&branched), Writes::default());
+    }
+
+    #[test]
+    fn shared_shader_builder_classification_is_published_to_concurrent_requests() {
+        let s = shader(
+            "compute",
+            b"synthetic malformed builder container for concurrent classification",
+        );
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    assert!(!of_builder(std::slice::from_ref(&s)));
+                    assert_eq!(s.builder.get(), Some(&false));
+                });
+            }
+        });
+        assert!(std::sync::Arc::ptr_eq(&s, &shader("compute", &s.container)));
+    }
+
+    #[test]
+    fn binding_plans_are_shared_per_translation_and_do_not_cross_variants() {
+        use larp_shader::emit::HostShader;
+        use std::sync::Arc;
+        let host = HostShader {
+            stage: larp_shader::HwStage::Cs,
+            dxil: Vec::new(),
+            user_data: Vec::new(),
+            samplers: Vec::new(),
+            static_samplers: Vec::new(),
+            root_cbvs: Vec::new(),
+            root_srvs: vec![larp_shader::emit::SLOT_TABLES],
+            root_uavs: Vec::new(),
+            root_indexed_views: Vec::new(),
+            half_views: Vec::new(),
+            half_accesses: 0,
+            lds_meetings: [0; 2],
+            constant_reads: Vec::new(),
+            slot_views: Vec::new(),
+        };
+        let first = super::native_half(host.clone(), Vec::new());
+        let original = super::native_half(host, Vec::new());
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..16).map(|_| scope.spawn(|| first.plan())).collect();
+            let plans: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+            assert!(plans.iter().all(|p| p.lists && Arc::ptr_eq(p, &plans[0])));
+            assert!(!Arc::ptr_eq(&plans[0], &original.plan()));
+        });
+    }
+
+    /// A source-level A/B for the removed three-decode classification path and
+    /// the shared builder parse. This is intentionally ignored: it is a stable
+    /// synthetic workload, not a game-startup benchmark.
+    #[test]
+    #[ignore = "benchmark"]
+    fn benchmark_shader_metadata_preparation() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        fn old_classification(bytes: &[u8]) -> Writes {
+            use larp_shader::gfx10::{Encoding, decode};
+            let classify = |kind: u8| {
+                let Ok(code) = decode(bytes) else {
+                    return true;
+                };
+                code.iter().any(|i| {
+                    let name = i.name();
+                    match (kind, i.encoding) {
+                        (
+                            0,
+                            Encoding::Mubuf
+                            | Encoding::Mtbuf
+                            | Encoding::Smem
+                            | Encoding::Flat
+                            | Encoding::Global,
+                        ) => name.is_none_or(|n| {
+                            (n.contains("store") || n.contains("atomic")) && !n.contains("scratch")
+                        }),
+                        (0, Encoding::Sop1) => {
+                            name.is_none_or(|n| matches!(n, "s_setpc_b64" | "s_swappc_b64"))
+                        }
+                        (1, Encoding::Smem | Encoding::Flat | Encoding::Global) => {
+                            name.is_none_or(|n| {
+                                (n.contains("store") || n.contains("atomic"))
+                                    && !n.contains("scratch")
+                            })
+                        }
+                        (1, Encoding::Sop1) => {
+                            name.is_none_or(|n| matches!(n, "s_setpc_b64" | "s_swappc_b64"))
+                        }
+                        (2, Encoding::Mimg) => {
+                            name.is_none_or(|n| n.contains("store") || n.contains("atomic"))
+                        }
+                        _ => false,
+                    }
+                })
+            };
+            Writes {
+                buffer: classify(0),
+                address: classify(1),
+                image: classify(2),
+            }
+        }
+
+        fn old_builder(shader: &Shader) -> bool {
+            use larp_shader::{Container, FourCC};
+            let Ok(c) = Container::parse(&shader.container) else {
+                return false;
+            };
+            c.part(FourCC::DXIL)
+                .and_then(|part| larp_shader::native_programs(part.data).ok())
+                .is_some_and(|programs| programs.iter().any(larp_shader::spill::is_spilled))
+        }
+
+        let mut words = Vec::with_capacity(2_001);
+        for i in 0..2_000u32 {
+            let dst = (i % 32) << 17;
+            let src1 = ((i + 1) % 32) << 9;
+            let src0 = 256 + ((i + 2) % 32);
+            words.push((0x03 << 25) | dst | src1 | src0);
+        }
+        words.push(0xBF81_0000); // s_endpgm
+        let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        assert_eq!(program_writes(&bytes), old_classification(&bytes));
+
+        let iterations = 100;
+        let began = Instant::now();
+        let mut old_sum = Writes::default();
+        for _ in 0..iterations {
+            let writes = old_classification(black_box(&bytes));
+            old_sum.buffer ^= writes.buffer;
+            old_sum.address ^= writes.address;
+            old_sum.image ^= writes.image;
+        }
+        let old_ns = began.elapsed().as_nanos();
+        let began = Instant::now();
+        let mut new_sum = Writes::default();
+        for _ in 0..iterations {
+            let writes = program_writes(black_box(&bytes));
+            new_sum.buffer ^= writes.buffer;
+            new_sum.address ^= writes.address;
+            new_sum.image ^= writes.image;
+        }
+        let new_ns = began.elapsed().as_nanos();
+        assert_eq!(old_sum, new_sum);
+
+        let s = shader(
+            "compute",
+            b"synthetic malformed builder container for benchmark",
+        );
+        let began = Instant::now();
+        for _ in 0..iterations {
+            black_box(old_builder(&s));
+        }
+        let old_builder_ns = began.elapsed().as_nanos();
+        let began = Instant::now();
+        for _ in 0..iterations {
+            black_box(of_builder(std::slice::from_ref(&s)));
+        }
+        let cached_builder_ns = began.elapsed().as_nanos();
+        println!(
+            "shader metadata A/B: {iterations} iterations, {} bytes; three-decode {} ns, single-decode {} ns; uncached builder {} ns, OnceLock builder {} ns",
+            bytes.len(),
+            old_ns,
+            new_ns,
+            old_builder_ns,
+            cached_builder_ns
+        );
     }
 }

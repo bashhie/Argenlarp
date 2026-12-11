@@ -38,10 +38,39 @@ struct Recorder {
     last_paint: f64,
     /// When the last frame was noted.
     last_frame: Option<Instant>,
+    presented_fps: Option<f32>,
     to_paint: Sender<Snapshot>,
 }
 
 static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
+
+pub(super) fn inspection_snapshot() -> Option<super::perf::Snapshot> {
+    let held = RECORDER.try_lock().ok()?;
+    let r = held.as_ref()?;
+    let minute: Vec<_> = r.minute.iter().map(|(_, ms)| *ms).collect();
+    let age_ms = r
+        .last_frame
+        .map_or(0, |last| last.elapsed().as_millis() as u64);
+    let presented_fps = r.presented_fps;
+    drop(held);
+    let history: Vec<_> = minute
+        .iter()
+        .rev()
+        .take(120)
+        .copied()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let mean = (!history.is_empty()).then(|| history.iter().sum::<f32>() / history.len() as f32);
+    Some(super::perf::Snapshot {
+        mean_ms: mean,
+        presented_fps,
+        lows_ms: super::perf::frame_lows(minute.into_iter()),
+        history,
+        age_ms,
+    })
+}
 
 /// One of the title's frames reached the host's present, while the small panel shows.
 pub(super) fn frame(presents: u64) {
@@ -57,6 +86,7 @@ pub(super) fn frame(presents: u64) {
         counts: (presents, 0.0, 0),
         last_paint: -1e9,
         last_frame: None,
+        presented_fps: None,
         to_paint: painter(),
     });
     let at = Instant::now();
@@ -69,7 +99,7 @@ pub(super) fn frame(presents: u64) {
     r.counts.2 += 1;
     if ms > 0.0 && now >= WARM_MS {
         r.minute.push_back((now, ms));
-        while r.minute.front().is_some_and(|f| now - f.0 > MINUTE_MS) {
+        while r.minute.len() > 16_384 || r.minute.front().is_some_and(|f| now - f.0 > MINUTE_MS) {
             r.minute.pop_front();
         }
     }
@@ -105,6 +135,7 @@ impl Recorder {
         self.counts = (presents, now, 0);
         let lows = super::perf::frame_lows(self.minute.iter().map(|f| f.1));
         let (times, _, amd, streamline) = super::perf::generation();
+        self.presented_fps = (!streamline).then_some(screen as f32);
         let (_, height) = output();
         Snapshot {
             fps: title,
@@ -233,6 +264,7 @@ mod tests {
             counts: (0, 0.0, 0),
             last_paint: -1e9,
             last_frame: None,
+            presented_fps: None,
             to_paint,
         }
     }

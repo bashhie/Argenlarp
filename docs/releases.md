@@ -1,50 +1,43 @@
-# Releases — which one do I download?
+# Publicaciones, paquetes y caché
 
-**LarpCity** releases are on [GitHub](https://github.com/larpcity/larp/releases) and mirrored (same files) on the [LarpCity mirror on Codeberg](https://codeberg.org/gamingwithhomie/larp/releases). Current LarpCity builds show `LarpCity vX.Y.Z` after the game's title in the window's title bar (LarpCity releases before v1.2.4 showed `larp NN fps` with no version; a build you compile yourself shows `LarpCity dev`). Builds of CNF's original `larp` and of other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...) are published by their own projects, not here.
+El producto usa **`argenlarp-launcher.exe` → `runtime/argenlarp.exe`**. El
+runtime se construye directamente desde VODKA v0.5.4
+(`901ec6ca149c3440dbd732abfc98f64d00438ffe`) y el parche autorizado del F10
+original y la identidad de ArgenLARP. El clon oficial permanece limpio.
 
-## Channels
+`runtime/runtime-manifest.json` identifica versión, pin, build ID, digest del
+parche, SHA-256 y dependencias. `--version` informa
+`argenlarp 0.5.4+argenlarp.f10`. Los nombres de versiones de los proyectos
+upstream no identifican una release de ArgenLARP.
 
-| Channel | Release title looks like | Who it's for |
-|---|---|---|
-| **Stable** | `vX.Y.Z - Windows (NVIDIA) + Linux/Proton [Stable]` (marked **Latest**) | NVIDIA on Windows, and Linux/Proton (both NVIDIA and Linux zips are attached to this same release) |
-| **AMD test** | `vX.Y.Z-amd - Windows (AMD Radeon) [Pre-release Test]` (marked **Pre-release**) | AMD Radeon on Windows — includes AMD-specific shader/heap/compiler fixes (`LARP_NO_LIVE_QUADS`, `LARP_HEAP_FIRST_LANE`, `LARP_COMPILER_GUARD`, `LARP_ANTILAG2`, `LARP_LOOP_EXIT`, `LARP_EVEN_PACING`). **AMD users should use this one, not the NVIDIA Stable `larp.exe`.** |
-| **Linux test** | `vX.Y.Z - Linux/Proton [Test]` (marked **Pre-release**, when shipped ahead of Stable) | Linux / SteamOS / Proton + `vkd3d-proton` users testing early Linux/RADV fixes |
-| **Previous** | the two releases below the current pair | Rollback/bisecting only. **Don't use these for playing.** |
-| **Archive** | *(not on the Releases page)* | Older builds (`v1.0.6`–`v1.0.11`, the date-based `Enhanced` builds, the DualSense test build, stock `1c2a608`) were removed from the Releases page to keep it readable. Their **git tags and source remain** in the repo (e.g. tag `v1c2a608-stock-original`, branch `stock-original`) — build from the tag if you ever need one. |
+## Entrega
 
-Version numbers are `MAJOR.MINOR.PATCH`: patch = fixes, minor = new features, major = breaking changes.
+`ARGENLARP-SOURCE.zip` incluye las fuentes correspondientes, el pin y el
+parche reproducible. `ARGENLARP-RELEASE.zip` incluye el launcher y la carpeta
+`runtime/`, con dependencias permitidas, shaders y licencias.
+`ARGENLARP-SHA256SUMS.txt` identifica ambos archivos. Conservá los ZIP juntos.
 
-## Files in each release
+Los tres entry points `tools/vodka-native.py package`,
+`tools/package-release.py` y `tools/package-v2.py` usan el mismo gate de
+gameplay para la pareja exacta de hashes. El paquete no se entrega como
+verificado hasta probar también la extracción limpia en gameplay. Ver
+[comandos](../argenlarp-integration/README.md#validation-and-packaging) y
+[estado actual](../argenlarp-integration/VALIDATION.md).
 
-| File | Use it when |
-|---|---|
-| `larp-vX.Y.Z-windows-nvidia-FULL.zip` | NVIDIA, first install — complete ready-to-run `Larp\` folder |
-| `larp-vX.Y.Z-windows-nvidia-UPDATE.zip` | NVIDIA, updating an existing `Larp\` folder (replaces `bin\larp.exe`) |
-| `larp-vX.Y.Z-linux-proton-FULL.zip` / `-UPDATE.zip` | Same, for Linux/Proton |
-| `larp-vX.Y.Z-windows-amd-FULL.zip` / `-UPDATE.zip` | Same, in the **AMD** release |
+## Actualizar y verificar
 
-The FULL zip is the whole package (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin\larp.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, `bin\shader-replace\`). **It is LarpCity's own complete package: no CNF base package or files from another fork are needed, and no game files are included** — you supply your own game folder.
+Extraé cada versión completa a una carpeta nueva y conservá los datos y cachés
+externos. No mezcles shaders o DLL de distintos manifiestos. Los proveedores
+opcionales se obtienen de sus editores mediante Runtimes cuando corresponda.
 
-## Updating without recompiling shaders
+```powershell
+Get-FileHash -LiteralPath '.\ARGENLARP-RELEASE.zip' -Algorithm SHA256
+Get-FileHash -LiteralPath '.\ArgenLARP\runtime\argenlarp.exe' -Algorithm SHA256
+.\ArgenLARP\runtime\argenlarp.exe --version
+```
 
-Extract a new FULL zip to a *new* folder, then copy `cache\`, `data\` and `game-dir.txt` from the old folder — or simply extract the **UPDATE** zip over your existing folder. Starting from an empty `cache\` forces a full shader recompile.
-
-Since **v1.1.7 (PR #376)**, native Windows pipeline blobs are stored per adapter, driver version, and PIX mode (`cache\pipelines\blobs-windows-v1-<adapter>-<driver>-plain`), so driver updates automatically start a clean cache folder without colliding with older driver blobs. You can also relocate `cache\pipelines` to another drive with `LARP_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `settings.ini` (**#512**).
-
-**Release policy:** Patch releases (`v1.1.x`) stay **Cache: NONE** whenever possible; shader-translator upgrades are batched together into major milestones (such as `v1.2.0`) so users only recompile once.
-
-## Shader/pipeline cache label (in every release's notes)
-
-Every release states, right under its title, what updating from the previous release does to your cache — so you can skip an update if you don't want to recompile:
-
-| Label | Meaning |
-|---|---|
-| **NONE** | No shader/pipeline recompile. Drop-in `larp.exe` update, first launch is normal. |
-| **PARTIAL** | Only pipelines for new/changed features are created on first launch (a bit longer, not a full recompile). The existing shader cache is reused. |
-| **FULL** | The shader translator or replacement shaders changed, so the first launch recompiles all shaders/pipelines (can take a while). Later launches reuse the new cache. Keep your `cache\` folder — it is invalidated automatically, deleting it changes nothing. |
-
-The label is per file when a release ships different builds (e.g. the NVIDIA zip can be **NONE** while the Linux zip in the same release is **FULL**). Maintainers: the label is decided by whether `crates/larp-shader/`, `crates/larp-gpu/src/shader_cache.rs` or `shaders/replace/` changed since the previous tag (`git diff <prev-tag>..<tag> -- crates/larp-shader crates/larp-gpu/src/shader_cache.rs shaders`) — any change there means **FULL** for that build; pipeline-only feature work is **PARTIAL**; neither is **NONE**.
-
-## Verifying a download
-
-Every release lists the SHA-256 of its zips and of `bin\larp.exe` in its notes. In PowerShell: `Get-FileHash .\the-file.zip -Algorithm SHA256`.
+La identidad y el F10 no cambian los shaders, claves de caché o composición
+GPU del pin: **Cache: NONE** respecto de VODKA v0.5.4. No se ha medido una
+mejora de FPS por este cambio. La validación local no implica cobertura de
+AMD, Linux/Proton ni otras máquinas; cada informe debe indicar su hardware,
+driver, perfil y estado de caché.

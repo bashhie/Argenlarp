@@ -1,0 +1,48 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ArgenLARP V2",
+  "version": "2.0.0-rc.1",
+  "identifier": "com.argenlarp.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "ArgenLARP",
+        "decorations": false,
+        "width": 1320,
+        "height": 860,
+        "minWidth": 850,
+        "minHeight": 620,
+        "backgroundColor": "#10151f"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "shortDescription": "ArgenLARP V2 Windows Launcher",
+    "category": "Utility",
+    "license": "GPL-3.0-or-later",
+    "licenseFile": "../../LICENSE",
+    "resources": {
+      "../../LICENSE": "licenses/GPL-3.0.txt",
+      "../ATTRIBUTION.md": "licenses/ATTRIBUTION.md",
+      "../src/fonts/OFL.txt": "licenses/Archivo-OFL.txt"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": { "installMode": "currentUser", "installerHooks": "installer-hooks.nsh" }
+    }
+  }
+}

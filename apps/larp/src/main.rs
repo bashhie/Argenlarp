@@ -212,8 +212,26 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
 }
 
 fn main() -> Result<()> {
+    let result = command_main();
+    if let Err(error) = &result {
+        use larp_core::runtime_status::{Failure, Phase};
+        if let Some(failure) = error.downcast_ref::<Failure>() {
+            failure.0.emit();
+        } else {
+            Phase::report_initialization_failure();
+        }
+    }
+    result
+}
+
+fn command_main() -> Result<()> {
     agility::choose();
     larp_core::logging::init();
+    tracing::info!(
+        product = larp_core::product::NAME,
+        version = larp_core::product::VERSION,
+        "ArgenLARP runtime process started"
+    );
     let _profile = larp_hle::performance::start(larp_hle::modules::dstorage::memory_profile);
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
@@ -248,7 +266,13 @@ fn main() -> Result<()> {
             if let Some(n) = view_limit_from_env(std::env::var("LARP_VIEW_LIMIT").ok().as_deref()) {
                 larp_hle::translate_as_host(n);
             }
-            translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
+            translate::run(
+                paths,
+                validate,
+                pipelines,
+                list,
+                jobs.map(std::num::NonZeroUsize::get),
+            )
         }
         Command::Run {
             exe,
@@ -260,6 +284,7 @@ fn main() -> Result<()> {
             card_budget,
             title_args,
         } => {
+            larp_core::runtime_status::Phase::InitializationStarted.emit();
             // Save the real profile name, then apply the mod alias before
             // querying the driver. Loading `nvapi64.dll` can pull in a
             // `winmm.dll` proxy beside larp.exe as its own dependency.
@@ -281,7 +306,7 @@ fn main() -> Result<()> {
                 advisor::check(heap);
                 mods::load_all(host);
             }
-            run::run(
+            let result = run::run(
                 &exe,
                 unimplemented,
                 strict,
@@ -290,7 +315,12 @@ fn main() -> Result<()> {
                 stream_budget,
                 card_budget,
                 &title_args,
-            )
+            );
+            if result.is_ok() && larp_core::runtime_status::Phase::engine_initialized() {
+                // `run` has returned through its settings/input/watchdog guards.
+                larp_core::runtime_status::Phase::ShutdownCompleted.emit();
+            }
+            result
         }
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
@@ -310,7 +340,7 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{describe_game_dir, parse_budget_mb, Cli};
+    use super::{Cli, describe_game_dir, parse_budget_mb};
     use clap::Parser;
 
     #[test]
@@ -330,16 +360,18 @@ mod tests {
                 assert!(parsed.is_err(), "{option} {value} should be rejected");
             }
         }
-        assert!(Cli::try_parse_from([
-            "larp",
-            "run",
-            "game.exe",
-            "--stream-budget",
-            "1048576",
-            "--card-budget",
-            "1"
-        ])
-        .is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "larp",
+                "run",
+                "game.exe",
+                "--stream-budget",
+                "1048576",
+                "--card-budget",
+                "1"
+            ])
+            .is_ok()
+        );
     }
 
     #[cfg(windows)]
@@ -397,7 +429,10 @@ fn show_config() -> Result<()> {
 #[test]
 fn translate_requires_a_positive_worker_count() {
     let zero = Cli::try_parse_from(["larp", "translate", "--jobs", "0"]);
-    assert_eq!(zero.err().unwrap().kind(), clap::error::ErrorKind::ValueValidation);
+    assert_eq!(
+        zero.err().unwrap().kind(),
+        clap::error::ErrorKind::ValueValidation
+    );
     assert!(Cli::try_parse_from(["larp", "translate", "--jobs", "1"]).is_ok());
     assert!(Cli::try_parse_from(["larp", "translate"]).is_ok());
 }
@@ -407,7 +442,11 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     use anyhow::Context;
 
     let paths = if paths.is_empty() {
-        vec![larp_core::Config::load()?.game_dir.context("no paths given and LARP_GAME_DIR is not set")?]
+        vec![
+            larp_core::Config::load()?
+                .game_dir
+                .context("no paths given and LARP_GAME_DIR is not set")?,
+        ]
     } else {
         paths
     };

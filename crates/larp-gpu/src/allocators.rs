@@ -26,11 +26,14 @@ use std::sync::{Arc, Mutex};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
+mod cache;
+
 /// The kinds of allocator: for direct lists (both host queues run them,
 /// `crate::queues::COMPUTE_TYPE`) and for the copy queue's.
 pub(crate) const DIRECT: usize = 0;
 pub(crate) const COPY: usize = 1;
-const KINDS: [D3D12_COMMAND_LIST_TYPE; 2] = [D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COPY];
+const KINDS: [D3D12_COMMAND_LIST_TYPE; 2] =
+    [D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COPY];
 
 /// One allocator and what it is used for.
 struct Pooled {
@@ -102,7 +105,26 @@ fn lock(pooled: &Pooled) -> std::sync::MutexGuard<'_, State> {
 }
 
 /// Allocators reset, with no list recorded from them, by kind.
-static FREE: Mutex<[Vec<Arc<Pooled>>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
+static FREE: Mutex<cache::Cache<Arc<Pooled>>> = Mutex::new(cache::Cache::new());
+
+/// Reclaim only reset, unleased allocators. Command allocators can retain a
+/// load's peak command storage after Reset; retaining every one until exit
+/// makes that driver's memory a permanent cost. COM destruction is outside FREE.
+pub(crate) fn trim(now: u64) {
+    let pressure = crate::cardmem::pressure() != crate::cardmem::Pressure::Normal;
+    let released = match FREE.try_lock() {
+        Ok(mut free) => free.trim(now, pressure),
+        Err(_) => return,
+    };
+    if !released.is_empty() {
+        tracing::debug!(
+            allocators = released.len(),
+            pressure,
+            "command allocators: released idle command storage"
+        );
+    }
+    drop(released);
+}
 
 /// Resets an allocator no lease and no thread holds and keeps it for reuse.
 /// (Nothing else can reach it: no thread takes it, no list is on it.)
@@ -114,7 +136,9 @@ fn free(pooled: Arc<Pooled>) {
     }
     COUNTS[RESET].fetch_add(1, Relaxed);
     let kind = pooled.kind;
-    FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].push(pooled);
+    FREE.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .put(kind, pooled, crate::host::now_ms());
 }
 
 /// A thread's allocators for the frame, by kind.
@@ -192,7 +216,10 @@ fn open_with<T>(
                 taken.let_go();
                 taken.frame = frame;
             }
-            let found = taken.by_kind[kind].iter().find(|p| claim(p, frame)).cloned();
+            let found = taken.by_kind[kind]
+                .iter()
+                .find(|p| claim(p, frame))
+                .cloned();
             match found {
                 Some(p) => Ok(p),
                 None => {
@@ -209,7 +236,10 @@ fn open_with<T>(
             claim(&p, frame);
             Ok(p)
         })?;
-    let lease = Lease { pooled, recording: AtomicBool::new(true) };
+    let lease = Lease {
+        pooled,
+        recording: AtomicBool::new(true),
+    };
     COUNTS[LISTS].fetch_add(1, Relaxed);
     let made = with(&lease.pooled.allocator)?;
     Ok((lease, made))
@@ -233,18 +263,30 @@ fn claim(pooled: &Pooled, frame: u64) -> bool {
 /// A reset allocator of `kind`, kept or made, taken by a thread (`taken`)
 /// or by one list alone.
 fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
-    let kept = FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].pop();
+    let kept = FREE.lock().unwrap_or_else(|e| e.into_inner()).take(kind);
     let pooled = match kept {
         Some(p) => p,
         None => {
             let Some(host) = crate::host::host() else {
                 return Err(windows::core::Error::empty());
             };
-            crate::made::at(if kind == COPY { "copy command allocator" } else { "command allocator" }, 0);
+            crate::made::at(
+                if kind == COPY {
+                    "copy command allocator"
+                } else {
+                    "command allocator"
+                },
+                0,
+            );
             // SAFETY: plain object creation.
-            let allocator: ID3D12CommandAllocator = unsafe { host.device.CreateCommandAllocator(KINDS[kind]) }?;
+            let allocator: ID3D12CommandAllocator =
+                unsafe { host.device.CreateCommandAllocator(KINDS[kind]) }?;
             COUNTS[ALIVE].fetch_add(1, Relaxed);
-            Arc::new(Pooled { allocator, kind, state: Mutex::default() })
+            Arc::new(Pooled {
+                allocator,
+                kind,
+                state: Mutex::default(),
+            })
         }
     };
     lock(&pooled).taken = taken;
@@ -262,17 +304,31 @@ pub(crate) fn open(kind: usize, list: &ID3D12GraphicsCommandList) -> windows::co
 
 /// A new list of `kind`, open for recording on one of this thread's
 /// allocators, and its lease.
-pub(crate) fn create(kind: usize, device: &ID3D12Device) -> windows::core::Result<(Lease, ID3D12GraphicsCommandList)> {
+pub(crate) fn create(
+    kind: usize,
+    device: &ID3D12Device,
+) -> windows::core::Result<(Lease, ID3D12GraphicsCommandList)> {
     // SAFETY: plain object creation, on an allocator of its type no other
     // list is recording on.
-    open_with(kind, |allocator| unsafe { device.CreateCommandList(0, KINDS[kind], allocator, None) })
+    open_with(kind, |allocator| unsafe {
+        device.CreateCommandList(0, KINDS[kind], allocator, None)
+    })
 }
 
 /// A new list of `kind`, closed, on no allocator ([`open`] opens it).
-pub(crate) fn closed_list(kind: usize, device: &ID3D12Device) -> windows::core::Result<ID3D12GraphicsCommandList> {
+pub(crate) fn closed_list(
+    kind: usize,
+    device: &ID3D12Device,
+) -> windows::core::Result<ID3D12GraphicsCommandList> {
     use windows::core::Interface;
     // SAFETY: plain object creation.
-    unsafe { device.cast::<ID3D12Device4>()?.CreateCommandList1(0, KINDS[kind], D3D12_COMMAND_LIST_FLAG_NONE) }
+    unsafe {
+        device.cast::<ID3D12Device4>()?.CreateCommandList1(
+            0,
+            KINDS[kind],
+            D3D12_COMMAND_LIST_FLAG_NONE,
+        )
+    }
 }
 
 const USED: usize = 0;
@@ -307,8 +363,9 @@ pub(crate) fn skipped_untouched() {
 /// The report's line, per frame (every build, beside the host objects
 /// made).
 pub(crate) fn log(frames: f64) {
-    let [used, reset, lists, skipped] = [USED, RESET, LISTS, SKIPPED].map(|i| COUNTS[i].swap(0, Relaxed));
-    let free = FREE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(Vec::len).sum::<usize>();
+    let [used, reset, lists, skipped] =
+        [USED, RESET, LISTS, SKIPPED].map(|i| COUNTS[i].swap(0, Relaxed));
+    let free = FREE.lock().unwrap_or_else(|e| e.into_inner()).len();
     #[cfg(feature = "diagnostics")]
     let untouched = format!(
         "; host lists skipped as untouched (no work or barriers) {:.1}",

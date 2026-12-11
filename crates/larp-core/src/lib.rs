@@ -6,10 +6,14 @@
 //! * [`logging`]: one tracing setup for all binaries.
 
 pub mod config;
+pub mod events;
 pub mod i18n;
 pub mod logging;
 pub mod pad;
 pub mod policy;
+pub mod product;
+pub mod runtime_status;
+pub mod save_session;
 pub mod switch;
 
 pub use config::Config;

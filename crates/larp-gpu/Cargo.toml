@@ -41,6 +41,10 @@ cc = "1"
 larp-shader = { workspace = true, features = ["host"] }
 
 [features]
+# Experimental VODKA deferred recording; immediate recording remains the default.
+deferred-lists = []
+# Optional XeSS SR adapter from VODKA, pending full renderer validation.
+xess = []
 # Debugging switches (frame capture, the host debug layer, per-draw data).
 diagnostics = []
 # NVIDIA's Aftermath (`aftermath.rs`): off in every build unless asked for.

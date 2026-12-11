@@ -27,7 +27,11 @@ impl Config {
         let env_path = |k: &str| std::env::var_os(k).and_then(|v| env_path_value(&v));
         let cache_dir = env_path("LARP_CACHE_DIR").map_or_else(|| default_dir("cache"), Ok)?;
         let data_dir = env_path("LARP_DATA_DIR").map_or_else(|| default_dir("data"), Ok)?;
-        Ok(Config { game_dir: env_path("LARP_GAME_DIR"), cache_dir, data_dir })
+        Ok(Config {
+            game_dir: env_path("LARP_GAME_DIR"),
+            cache_dir,
+            data_dir,
+        })
     }
 
     /// Returns `<cache>/<sub>`, creating it, after checking that it is outside the source tree.
@@ -61,7 +65,10 @@ pub enum PipelinesFrom {
 /// (`LARP_PIPELINE_CACHE_DIR`) before the settings file's
 /// (`pipeline_cache_dir`). An empty value, or `default` in the file, asks
 /// for none: `<cache>/pipelines` is then the folder.
-pub fn pipelines_override(env: Option<&OsStr>, setting: Option<&str>) -> Option<(PathBuf, PipelinesFrom)> {
+pub fn pipelines_override(
+    env: Option<&OsStr>,
+    setting: Option<&str>,
+) -> Option<(PathBuf, PipelinesFrom)> {
     // Surrounding spaces and quotes go, as cmd keeps them (`set X="D:\a b"`);
     // a value that is no Unicode is taken as it is.
     let env = env.map(|v| v.to_str().map_or(v, |s| OsStr::new(unquoted(s))));
@@ -83,7 +90,11 @@ fn unquoted(value: &str) -> &str {
 /// Unicode is taken as it is. Empty after that, as unset.
 fn env_path_value(v: &OsStr) -> Option<PathBuf> {
     let v = v.to_str().map_or(v, |s| OsStr::new(unquoted(s)));
-    if v.is_empty() { None } else { Some(PathBuf::from(v)) }
+    if v.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(v))
+    }
 }
 
 /// Returns `dir` as an absolute path, creating it, after checking that it is
@@ -167,7 +178,10 @@ mod tests {
     fn the_settings_file_value_is_trimmed_and_unquoted() {
         assert_eq!(
             pipelines_override(None, Some("  \"E:\\my cache\\pipelines\" ")),
-            Some((PathBuf::from(r"E:\my cache\pipelines"), PipelinesFrom::Settings))
+            Some((
+                PathBuf::from(r"E:\my cache\pipelines"),
+                PipelinesFrom::Settings
+            ))
         );
     }
 
@@ -189,7 +203,10 @@ mod tests {
     /// A plain, unquoted value passes through byte-identical.
     #[test]
     fn a_plain_environment_value_is_taken_as_it_is() {
-        assert_eq!(env_path_value(OsStr::new(r"D:\pso")), Some(PathBuf::from(r"D:\pso")));
+        assert_eq!(
+            env_path_value(OsStr::new(r"D:\pso")),
+            Some(PathBuf::from(r"D:\pso"))
+        );
     }
 
     /// cmd keeps the quotes of `set LARP_CACHE_DIR="D:\my pso"`; the value is
@@ -205,7 +222,8 @@ mod tests {
 
     /// A folder of this test's own under the system's temporary folder.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("larp-core-config-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("larp-core-config-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -213,7 +231,8 @@ mod tests {
     #[test]
     fn a_cache_folder_elsewhere_is_created_and_absolute() {
         let root = scratch("made");
-        let made = cache_dir_at(&root.join("a").join("pipelines")).expect("a folder under the temporary folder");
+        let made = cache_dir_at(&root.join("a").join("pipelines"))
+            .expect("a folder under the temporary folder");
         assert!(made.is_absolute());
         assert!(made.is_dir());
         let _ = std::fs::remove_dir_all(&root);

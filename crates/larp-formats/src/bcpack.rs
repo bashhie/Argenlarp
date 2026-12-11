@@ -15,6 +15,11 @@
 use std::cell::RefCell;
 use std::fmt;
 
+// Adapted from RicerBoy/DropItLikeItsHot 2d97f5b, originally Texbirds'
+// readmet3xt-lab/foxhound 2262afb (GPL-3.0-or-later). See docs/performance-integration.md.
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Error(pub &'static str);
 
@@ -23,7 +28,6 @@ impl fmt::Display for Error {
         write!(f, "BCPack: {}", self.0)
     }
 }
-
 impl std::error::Error for Error {}
 
 const MODELS: usize = 128;
@@ -41,7 +45,11 @@ const BUILTIN: &[u8] = include_bytes!("bcpack-tables.bin");
 /// What decides this decoder's output: its source and its tables. The
 /// storage module's store of decoded results is valid only for the decoder
 /// that filled it, and is emptied when either changes.
-pub const IDENTITY: [&[u8]; 2] = [include_bytes!("bcpack.rs"), BUILTIN];
+pub const IDENTITY: [&[u8]; 3] = [
+    include_bytes!("bcpack.rs"),
+    include_bytes!("bcpack/avx2.rs"),
+    BUILTIN,
+];
 
 /// Bytes of the table file (see [`Tables::parse`]).
 pub const TABLES_SIZE: usize = MODELS * BUCKETS * 2
@@ -60,13 +68,11 @@ struct Plain {
     ep: [u8; 8],
     ix: [u8; 32],
 }
-
 #[derive(Clone, Copy, Default)]
 struct Bc6Ep {
     /// Endpoint 0 R G B, then endpoints 1-3, left-aligned and biased.
     e: [[u16; 3]; 4],
 }
-
 #[derive(Clone, Copy, Default)]
 struct Bc6Ix {
     mode: u8,
@@ -97,6 +103,8 @@ pub struct Tables {
     bucket: Box<[[u8; 256]; MODELS]>,
     /// ceil(2^32 / freq): exact division for the offsets inside a bucket.
     recip: [[u64; BUCKETS]; MODELS],
+    #[cfg(target_arch = "x86_64")]
+    models: Box<[avx2::ModelTable; MODELS]>,
     rank1: [u8; 256],
     rank3a: [u8; 64],
     rank3c: [u8; 256],
@@ -179,6 +187,8 @@ impl Tables {
                 *b = start[m][1..].iter().filter(|&&s| s <= first).count() as u8;
             }
         }
+        #[cfg(target_arch = "x86_64")]
+        let models = avx2::models(&freq, &start);
         let rank1 = r.bytes();
         let rank3a = r.bytes();
         let rank3c = r.bytes();
@@ -263,6 +273,8 @@ impl Tables {
             start,
             bucket,
             recip,
+            #[cfg(target_arch = "x86_64")]
+            models,
             rank1,
             rank3a,
             rank3c,
@@ -319,8 +331,20 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
         records.clear();
         records.resize(blocks * stride, 0);
         let res = (|| {
-            let mut next = src.iter().copied();
-            lanes(tables, widths, per, blocks, |_| next.next(), &mut records)?;
+            #[cfg(target_arch = "x86_64")]
+            if std::is_x86_feature_detected!("avx2") {
+                // SAFETY: CPU capability checked above; the layout and output
+                // size were derived from the validated public BC format.
+                unsafe { avx2::lanes(tables, widths, per, blocks, src, &mut records) }?;
+            } else {
+                let mut next = src.iter().copied();
+                lanes(tables, widths, per, blocks, |_| next.next(), &mut records)?;
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                let mut next = src.iter().copied();
+                lanes(tables, widths, per, blocks, |_| next.next(), &mut records)?;
+            }
             let records = records.chunks_exact(stride);
             let out = dst.chunks_exact_mut(block);
             let t = tables;
@@ -1227,12 +1251,20 @@ mod tests {
             Tables::parse_with(BUILTIN, true).unwrap(),
         );
         for (k, ((_, ix), (_, was))) in new.bc7.iter().zip(&old.bc7).enumerate() {
-            assert!(ix.bits[1] != 0 || ix.ix[1][1..] == [0; 15], "entry {k}: {:?}", ix.ix);
+            assert!(
+                ix.bits[1] != 0 || ix.ix[1][1..] == [0; 15],
+                "entry {k}: {:?}",
+                ix.ix
+            );
             if k > 0 {
                 let widths = i16::from(ix.bits[0]) | i16::from(ix.bits[1]) << 8;
                 assert_eq!(ix.ix[0][0], widths, "entry {k}");
             }
-            assert_eq!(ix.ix.as_flattened()[1..], was.ix.as_flattened()[..31], "entry {k}");
+            assert_eq!(
+                ix.ix.as_flattened()[1..],
+                was.ix.as_flattened()[..31],
+                "entry {k}"
+            );
         }
     }
 
@@ -1248,5 +1280,51 @@ mod tests {
         let _ = decode(1, &src, &mut dst[..8 * 8], &tables);
         let cap_second = RECORDS.with(|s| s.borrow().capacity());
         assert_eq!(cap_second, cap_first);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2_lanes_match_scalar_on_malformed_streams() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let tables = Tables::parse_with(BUILTIN, false).unwrap();
+        let layouts: &[(&[u8], usize)] = &[
+            (&[7, 7, 4, 5, 4, 4, 5, 4, 7, 7, 7, 7], 1),
+            (&[3, 3, 7, 5, 5, 5, 5, 4, 5, 4, 7, 7], 2),
+            (&[3, 3, 7, 7, 7, 4, 4, 4, 5, 5, 5, 7, 7, 7, 7, 4], 2),
+        ];
+        for &(widths, per) in layouts {
+            for blocks in [1, 17, 257] {
+                for pattern in 0..3u8 {
+                    let mut input = vec![0u8; 4096];
+                    for (i, byte) in input.iter_mut().enumerate() {
+                        *byte = match pattern {
+                            0 => 0,
+                            1 => (i as u8).wrapping_mul(37),
+                            _ => (i as u8).rotate_left((i & 7) as u32),
+                        };
+                    }
+                    let mut scalar = vec![0x5a; blocks * widths.len() * per];
+                    let mut fast = vec![0xa5; scalar.len()];
+                    let mut next = input.iter().copied();
+                    let expected =
+                        lanes(&tables, widths, per, blocks, |_| next.next(), &mut scalar);
+                    // SAFETY: this test returns early unless AVX2 is present;
+                    // the function validates malformed input without trusting it.
+                    let actual =
+                        unsafe { avx2::lanes(&tables, widths, per, blocks, &input, &mut fast) };
+                    assert_eq!(
+                        actual,
+                        expected,
+                        "layout={}, per={per}, blocks={blocks}, pattern={pattern}",
+                        widths.len()
+                    );
+                    if expected.is_ok() {
+                        assert_eq!(fast, scalar, "output mismatch for valid stream");
+                    }
+                }
+            }
+        }
     }
 }

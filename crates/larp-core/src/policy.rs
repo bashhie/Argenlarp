@@ -10,12 +10,6 @@ use std::path::{Component, Path, PathBuf};
 /// Marker file at the root of the source tree.
 pub const ROOT_MARKER: &str = ".larp-root";
 
-/// The source tree this binary was compiled from.
-fn compiled_workspace_root() -> PathBuf {
-    // crates/larp-core -> workspace root
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
     #[error(
@@ -32,22 +26,11 @@ pub enum PolicyError {
 
 /// Returns `Ok` only if `path` is outside every larp source tree.
 ///
-/// `path` does not have to exist yet. Two checks are made:
-/// 1. it is not below the source tree this binary was built from;
-/// 2. none of its ancestors contains the [`ROOT_MARKER`] file (catches
-///    other clones/copies of the repository).
+/// `path` does not have to exist yet. None of its resolved ancestors may
+/// contain the [`ROOT_MARKER`] file. This covers the build checkout and other
+/// clones/copies without embedding the builder's absolute workstation path.
 pub fn ensure_outside_repo(path: &Path) -> Result<(), PolicyError> {
     let resolved = resolve(path)?;
-
-    if let Ok(root) = std::fs::canonicalize(compiled_workspace_root())
-        && root.join(ROOT_MARKER).is_file()
-        && resolved.starts_with(&root)
-    {
-        return Err(PolicyError::InsideRepo {
-            path: path.to_path_buf(),
-            root,
-        });
-    }
 
     for ancestor in resolved.ancestors() {
         if ancestor.join(ROOT_MARKER).is_file() {
@@ -124,6 +107,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn marker_rejects_new_outputs_in_any_checkout_without_a_compiled_path() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("larp-policy-marker-{stamp}"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(ROOT_MARKER), b"test checkout").unwrap();
+        let output = root.join("new/subfolder/../cache");
+        assert!(matches!(
+            ensure_outside_repo(&output),
+            Err(PolicyError::InsideRepo { .. })
+        ));
+        assert!(!root.join("new").exists());
+        std::fs::remove_file(root.join(ROOT_MARKER)).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn resolves_parent_dir_in_nonexistent_outside_path() {
         let path = std::env::temp_dir()
             .join("larp-policy-nonexistent-a")
@@ -144,7 +146,10 @@ mod tests {
             .join("..")
             .join("inside");
         assert!(
-            matches!(ensure_outside_repo(&path), Err(PolicyError::InsideRepo { .. })),
+            matches!(
+                ensure_outside_repo(&path),
+                Err(PolicyError::InsideRepo { .. })
+            ),
             "expected non-existing path resolving inside repo to return InsideRepo: {path:?}"
         );
     }

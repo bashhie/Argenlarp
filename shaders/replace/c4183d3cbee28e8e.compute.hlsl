@@ -729,31 +729,13 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
         precise float ndc_x = mad(fx + fx, s32, -1.0f);      // v16 at 0x160
         if (vis.y != 0u) {
             // 0x174-0x37c.
-            uint obj = (vis.y & 0xffffu) - 1u;
-            uint inst = vis.y >> 16u;
-            uint instances = table_slot(table0, 1376u), objects = table_slot(table0, 3456u);
-            uint key_views = table_slot(table0, 960u);
-            uint4 c1 = table_cbv(cbv, 1u);
             precise float s20 = cb_float(consts, 0x28u), s21 = cb_float(consts, 0x2cu), s22 = cb_float(consts, 0x30u);
             precise float s34 = cb_float(consts, 0x44u), s35 = cb_float(consts, 0x48u);
             precise float s8 = cb_float(consts, 0x08u), s9 = cb_float(consts, 0x0cu), s10 = cb_float(consts, 0x10u);
             precise float s11 = cb_float(consts, 0x14u), s12 = cb_float(consts, 0x18u), s13 = cb_float(consts, 0x1cu);
             precise float s14 = cb_float(consts, 0x20u), s15 = cb_float(consts, 0x24u);
             precise float gx = s34 * (s32 * (fx + 0.5f)), gy = s35 * (s33 * (fy + 0.5f));   // v_mul_f32
-            nv = octahedral(mad(asfloat(0x3c008081u), float(vis.z >> 24u), -1.0f),
-                            mad(asfloat(0x3c008081u), float(vis.w >> 24u), -1.0f));
-            uint inst28 = srv(instances).Load(at(instances, inst * 48u + 28u));
-            uint fields = uav(objects).Load(at(objects, obj * 12u + 8u));
-            uint key = srv(instances).Load(at(instances, inst * 48u + 32u)) & 0xffffu;
             precise float depth = tex(table_slot(table0, 2368u)).Load(int3(uint(gx), uint(gy), 0)).x;
-            uint mask_set = (fields & c1.x) >> (firstbitlow(c1.x) & 31u);
-            uint view = srv(key_views).Load(at(key_views, key * 8u));
-            const float k24 = asfloat(0x33800001u);
-            precise float bz = float(vis.z & 0xffffffu), bw = float(vis.w & 0xffffffu);
-            precise float b0 = saturate(mul_legacy(k24, bz));                      // v14
-            precise float b1 = saturate(mul_legacy(k24, bw));                      // v12
-            precise float b2 = saturate(mul_legacy(-bz, k24) + 1.0f) - b1;         // v13
-            uint part = (fields & c1.y) >> (firstbitlow(c1.y) & 31u);              // v11
             precise float vx = mad(s20, ndc_x, mad(ndc_y, s21, s22));             // v21
             precise float vy = mad(s13, ndc_x, mad(s14, ndc_y, s15));             // v22
             precise float vz = mad(s10, ndc_x, mad(s11, ndc_y, s12));             // v23
@@ -761,6 +743,27 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
             view_vec = float3(mul_legacy(vs, vx), mul_legacy(vs, vy), mul_legacy(vs, vz));
             has_view = true;
 
+            // Adapted from the existing fix-purple-outlines branch. Keep the
+            // view vector for quad derivatives, but never fetch object -1.
+            if ((vis.y & 0xffffu) != 0u) {
+            uint obj = (vis.y & 0xffffu) - 1u;
+            uint inst = vis.y >> 16u;
+            uint instances = table_slot(table0, 1376u), objects = table_slot(table0, 3456u);
+            uint key_views = table_slot(table0, 960u);
+            uint4 c1 = table_cbv(cbv, 1u);
+            nv = octahedral(mad(asfloat(0x3c008081u), float(vis.z >> 24u), -1.0f),
+                            mad(asfloat(0x3c008081u), float(vis.w >> 24u), -1.0f));
+            uint inst28 = srv(instances).Load(at(instances, inst * 48u + 28u));
+            uint fields = uav(objects).Load(at(objects, obj * 12u + 8u));
+            uint key = srv(instances).Load(at(instances, inst * 48u + 32u)) & 0xffffu;
+            uint mask_set = (fields & c1.x) >> (firstbitlow(c1.x) & 31u);
+            uint view = srv(key_views).Load(at(key_views, key * 8u));
+            const float k24 = asfloat(0x33800001u);
+            precise float bz = float(vis.z & 0xffffffu), bw = float(vis.w & 0xffffffu);
+            precise float b0 = saturate(mul_legacy(k24, bz));
+            precise float b1 = saturate(mul_legacy(k24, bw));
+            precise float b2 = saturate(mul_legacy(-bz, k24) + 1.0f) - b1;
+            uint part = (fields & c1.y) >> (firstbitlow(c1.y) & 31u);
             if (!(key == 0u || view == 0xffffffffu || 63u < mask_set)) {
                 // 0x384-0x1530: the triangle's position and normal at the pixel.
                 uint w0 = uav(objects).Load(at(objects, obj * 12u));
@@ -838,6 +841,7 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
                     p.view = view;
                     p.nv = nv;
                 }
+            }
             }
         }
     }

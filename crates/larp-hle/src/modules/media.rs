@@ -489,7 +489,10 @@ mod tests {
             r"movies\intro.mp4",
             "file:movies/intro.mp4",
         ] {
-            assert!(local(&wide(url)).is_ok(), "expected local URL to pass: {url}");
+            assert!(
+                local(&wide(url)).is_ok(),
+                "expected local URL to pass: {url}"
+            );
         }
     }
 

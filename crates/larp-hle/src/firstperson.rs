@@ -14,6 +14,24 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 const FIRST_PERSON: u32 = 2;
 
 static ON: AtomicBool = AtomicBool::new(false);
+static AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// Published by the runner only after the checked camera detour succeeds.
+pub fn hooked() {
+    AVAILABLE.store(true, Ordering::Release);
+}
+
+pub fn available() -> bool {
+    AVAILABLE.load(Ordering::Acquire)
+}
+
+pub fn status() -> String {
+    if available() {
+        String::new()
+    } else {
+        "Unavailable: the title's first-person camera hook was not installed.".into()
+    }
+}
 /// The mode is ours, and what the title's was.
 static HELD: AtomicBool = AtomicBool::new(false);
 static SAVED: AtomicU32 = AtomicU32::new(0);
