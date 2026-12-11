@@ -47,8 +47,12 @@ def summarize(milliseconds: list[float]) -> dict:
 
 
 def read_csv(path: Path) -> list[dict]:
+    return list(iter_csv(path))
+
+
+def iter_csv(path: Path):
     with path.open(encoding="utf-8-sig", newline="") as stream:
-        return list(csv.DictReader(stream))
+        yield from csv.DictReader(stream)
 
 
 def union_length(intervals: list[tuple[float, float]]) -> float:
@@ -60,40 +64,133 @@ def union_length(intervals: list[tuple[float, float]]) -> float:
     return total
 
 
+class QueueClock:
+    """Find the nearest calibration without rescanning every sample per list.
+
+    Subtract integer GPU ticks before converting to float. NVIDIA timestamps
+    observed on this machine are around 1.8e18; converting the absolute ticks
+    first needlessly loses precision. Frequency belongs to the selected queue.
+    """
+    def __init__(self, rows: list[dict], qpc_frequency: int):
+        if qpc_frequency <= 0:
+            raise ValueError("QPC frequency must be positive")
+        self.frequency = qpc_frequency
+        self.queues = {}
+        for queue in (0, 1):
+            samples = sorted((int(c["gpu_ticks"]), int(c["qpc_ticks"]), int(c["gpu_frequency"]))
+                             for c in rows if int(c["queue"]) == queue and int(c["gpu_frequency"]) > 0)
+            self.queues[queue] = ([c[0] for c in samples], samples)
+
+    def reference(self, queue: int, tick: int):
+        if queue not in self.queues:
+            raise ValueError("Unknown GPU queue")
+        ticks, samples = self.queues[queue]
+        if not ticks:
+            return None
+        at = bisect.bisect_left(ticks, tick)
+        choices = samples[max(0, at - 1):min(len(samples), at + 1)]
+        return min(choices, key=lambda sample: abs(sample[0] - tick))
+
+    def interval(self, queue: int, start: int, stop: int):
+        if stop < start:
+            raise ValueError("Reversed GPU timestamp interval")
+        reference = self.reference(queue, start)
+        if reference is None:
+            return None
+        card, cpu, hz = reference
+        return (cpu + (start - card) * self.frequency / hz,
+                cpu + (stop - card) * self.frequency / hz, hz)
+
+
 def gpu_summary(capture: Path, begin: int, end: int, qpc_frequency: int) -> dict | None:
-    spans, clocks = read_csv(capture / "gpu-spans.csv"), read_csv(capture / "clocks.csv")
-    if not spans or not clocks:
-        return None
-    queues = {}
-    combined = []
-    for queue in (0, 1):
-        calibrations = [c for c in clocks if int(c["queue"]) == queue and int(c["gpu_frequency"]) > 0]
-        if not calibrations:
+    clock = QueueClock(read_csv(capture / "clocks.csv"), qpc_frequency)
+    buckets = {queue: {"intervals": [], "waits": [], "rt": 0.} for queue in (0, 1)}
+    # Long-session files can contain millions of rows. Retain only intervals in
+    # the measured scene window, not the full session's per-list dictionaries.
+    for span in iter_csv(capture / "gpu-spans.csv"):
+        queue = int(span["queue"])
+        mapped = clock.interval(queue, int(span["start_gpu"]), int(span["end_gpu"]))
+        if mapped is None:
             continue
-        intervals, waits, rt = [], [], 0.
-        for span in (s for s in spans if int(s["queue"]) == queue):
-            reference = min(calibrations, key=lambda c: abs(int(c["gpu_ticks"]) - int(span["start_gpu"])))
-            hz = int(reference["gpu_frequency"])
-            to_qpc = lambda tick: int(reference["qpc_ticks"]) + (tick - int(reference["gpu_ticks"])) * qpc_frequency / hz
-            start, stop = to_qpc(int(span["start_gpu"])), to_qpc(int(span["end_gpu"]))
-            clipped = max(start, begin), min(stop, end)
-            if clipped[1] <= clipped[0]:
-                continue
-            intervals.append(clipped)
-            if int(span["sent_gpu"]):
-                waits.append(max(0, int(span["start_gpu"]) - int(span["sent_gpu"])) * 1000 / hz)
-            # Scale only the fraction inside the window; the capture cannot
-            # reconstruct the exact position of an RT mark within a list.
-            rt += int(span["rt_ticks"]) * 1000 / hz * (clipped[1] - clipped[0]) / (stop - start)
+        start, stop, hz = mapped
+        clipped = max(start, begin), min(stop, end)
+        if clipped[1] <= clipped[0]:
+            continue
+        bucket = buckets[queue]
+        bucket["intervals"].append(clipped)
+        if int(span["sent_gpu"]):
+            bucket["waits"].append(max(0, int(span["start_gpu"]) - int(span["sent_gpu"])) * 1000 / hz)
+        bucket["rt"] += int(span["rt_ticks"]) * 1000 / hz * (clipped[1] - clipped[0]) / (stop - start)
+    queues, combined = {}, []
+    for queue in (0, 1):
+        if not clock.queues[queue][0]:
+            continue
+        intervals, waits = buckets[queue]["intervals"], buckets[queue]["waits"]
         observed_ms = union_length(intervals) * 1000 / qpc_frequency
         queues[str(queue)] = {"timestamped_lists": len(intervals), "covered_ms": observed_ms,
                               "uncovered_ms": max(0, (end - begin) * 1000 / qpc_frequency - observed_ms),
                               "send_to_start_ms_mean": statistics.fmean(waits) if waits else None,
                               "send_to_start_ms_max": max(waits) if waits else None,
-                              "rt_build_mark_ms_sum_estimate_at_window_edges": rt}
+                               "rt_build_mark_ms_sum_estimate_at_window_edges": buckets[queue]["rt"]}
         combined.extend(intervals)
+    if not combined:
+        return None
     return {"queues": queues, "combined_covered_ms": union_length(combined) * 1000 / qpc_frequency,
             "note": "Covered list intervals can overlap. Uncovered is not proven GPU idle; copy, uninstrumented lists, and waits are not separated."}
+
+
+def stage_summary(capture: Path, begin: int, end: int, frequency: int) -> dict:
+    if frequency <= 0 or end <= begin:
+        raise ValueError("Invalid stage clock or scene window")
+    result = {"cpu": None, "gpu": None}
+    cpu_file = capture / "cpu-stages.csv"
+    if cpu_file.exists():
+        endpoints = {}
+        for row in iter_csv(cpu_file):
+            if not begin <= int(row["qpc"]) <= end:
+                continue
+            stage = row["stage"]
+            if stage not in endpoints:
+                endpoints[stage] = [row, row]
+            previous = endpoints[stage][1]
+            if any(int(row[key]) < int(previous[key]) for key in ("qpc", "work_ticks_total", "segments_total")):
+                raise ValueError("CPU stage counters or timestamps moved backwards")
+            endpoints[stage][1] = row
+        stages = []
+        for stage, (first, last) in endpoints.items():
+            ticks = int(last["work_ticks_total"]) - int(first["work_ticks_total"])
+            segments = int(last["segments_total"]) - int(first["segments_total"])
+            duration = int(last["qpc"]) - int(first["qpc"])
+            if min(ticks, segments, duration) < 0:
+                raise ValueError("CPU stage counters or timestamps moved backwards")
+            if duration:
+                stages.append({"stage": stage, "exclusive_elapsed_ms": ticks * 1000 / frequency,
+                               "segments": segments, "sampled_window_ms": duration * 1000 / frequency})
+        stages.sort(key=lambda stage: stage["exclusive_elapsed_ms"], reverse=True)
+        result["cpu"] = {"stages": stages, "note": "Exclusive elapsed QPC duration per thread, including descheduling and unmarked waits; not CPU running time. Parallel thread duration is not frame wall time. Uses internal sample endpoints without extrapolating scene edges."}
+    gpu_file = capture / "gpu-stages.csv"
+    if gpu_file.exists():
+        clock = QueueClock(read_csv(capture / "clocks.csv"), frequency)
+        queues = {}
+        for row in iter_csv(gpu_file):
+            queue, start, stop = (int(row[k]) for k in ("queue", "start_gpu", "end_gpu"))
+            mapped = clock.interval(queue, start, stop)
+            if mapped is None:
+                continue
+            left, right, hz = mapped
+            covered = min(right, end) - max(left, begin)
+            if covered <= 0:
+                continue
+            if int(row["invalid_intervals"]):
+                raise ValueError("GPU stage capture contains reversed query intervals")
+            ticks = {key.removesuffix("_ticks"): int(value) for key, value in row.items() if key.endswith("_ticks")}
+            if any(value < 0 for value in ticks.values()) or sum(ticks.values()) != stop - start:
+                raise ValueError("GPU stage durations do not partition their command list")
+            bucket = queues.setdefault(str(queue), {})
+            for stage, value in ticks.items():
+                bucket[stage] = bucket.get(stage, 0.) + value * 1000 / hz * covered / (right - left)
+        result["gpu"] = {"queue_stage_ms": queues, "note": "Bottom-of-pipe marked intervals; joint draw stages and work following marks are included. Scene-edge contributions are proportional estimates. Never sum overlapping queues as frame time."}
+    return result
 
 
 def external_timing(rows: list[dict]) -> dict:
@@ -255,7 +352,10 @@ def analyze(capture: Path, presentmon: Path, workload: dict, warmup: float, dura
         reasons.append("External presents do not match source frame brackets one-to-one")
     if any(not int(f["rendered"]) for f in frames):
         reasons.append("Some source presents did not reach the host renderer")
-    if any(int(b["origin_token"]) <= int(a["origin_token"]) for a, b in zip(frames, frames[1:])):
+    token_column = "title_token" if metadata.get("present_token_source") == "title_plane" else "origin_token"
+    if any(int(f.get(token_column, 0)) == 0 for f in frames):
+        reasons.append("Presented frame token was not observed")
+    if any(int(b.get(token_column, 0)) <= int(a.get(token_column, 0)) for a, b in zip(frames, frames[1:])):
         reasons.append("Repeated or reversed origin tokens cannot establish distinct rendered frames")
     if not workload.get("gameplay_observed") or not workload.get("visual_correctness_observed"):
         reasons.append("Actual gameplay and visual correctness have not both been observed")
@@ -283,7 +383,7 @@ def analyze(capture: Path, presentmon: Path, workload: dict, warmup: float, dura
     resolutions = {tuple(int(f.get(k, 0)) for k in ("output_width", "output_height", "render_width", "render_height")) for f in frames}
     if any(0 in resolution for resolution in resolutions):
         reasons.append("Internal render or output dimensions were not observed")
-    if metadata.get("render_size_source") != "upscaler_dispatch_per_present":
+    if metadata.get("render_size_source") not in ("upscaler_dispatch_per_present", "upscaler_dispatch_by_submitted_list"):
         reasons.append("Render dimensions were not observed from actual per-frame upscaler dispatches")
     if any(int(f.get("render_ambiguous", 0)) for f in frames):
         reasons.append("Multiple different upscaler render dimensions were observed in a source frame")
@@ -306,12 +406,14 @@ def analyze(capture: Path, presentmon: Path, workload: dict, warmup: float, dura
             "reasons": reasons, "workload": workload, "qpc_window": [begin, end],
              "measured_seconds": elapsed, "warmup_seconds": warmup,
              "boundary_policy": "complete frame intervals bracketing both window edges, without clipping long frames",
-            "source_frames": metrics, "independent_correlation": identity,
+             "source_frames": metrics, "independent_correlation": identity,
+             "presented_token_column": token_column,
             "external_present_intervals": external,
             "external_timing_ms": external_timing([p for p in selected if int(p["ProcessID"]) == int(workload["process_id"])]),
             "observed_dimensions_output_then_render": sorted(resolutions), "memory_peaks": peaks,
             "counter_deltas": counters,
-            "gpu_timestamp_intervals": gpu_summary(capture, begin, end, frequency),
+             "gpu_timestamp_intervals": gpu_summary(capture, begin, end, frequency),
+             "stage_attribution": stage_summary(capture, begin, end, frequency),
             "cpu_preparation_work_ms_mean": statistics.fmean(cpu),
             "cpu_preparation_note": "cumulative work; excludes lock waits before the existing prepare interval; not frame wall time",
             "meets_timing_target_in_this_run": not reasons and metrics["one_percent_low_fps"] >= 60

@@ -89,6 +89,33 @@ class AnalysisTests(unittest.TestCase):
             self.assertFalse(report["independent_source_frame_verification"])
             self.assertFalse(report["meets_timing_target_in_this_run"])
 
+    def test_presented_plane_token_identifies_record_ahead_frames(self):
+        with capture_fixture() as (root, metadata, workload):
+            metadata.update(present_token_source="title_plane", render_size_source="upscaler_dispatch_by_submitted_list")
+            (root / "capture.json").write_text(json.dumps(metadata))
+            frames = analysis.read_csv(root / "frames.csv")
+            for row in frames:
+                row["title_token"] = row["source_id"]
+                row["origin_token"] = "999"  # CPU origin may be ahead of the presented frame
+            def save_frames():
+                with (root / "frames.csv").open("w", newline="") as stream:
+                    writer = csv.DictWriter(stream, fieldnames=list(frames[0]))
+                    writer.writeheader()
+                    writer.writerows(frames)
+            save_frames()
+            report = analysis.analyze(root, root / "external.csv", workload, 0, 1)
+            self.assertEqual(report["presented_token_column"], "title_token")
+            self.assertEqual(report["status"], "TESTED")
+            frames[50]["title_token"] = frames[49]["title_token"]
+            save_frames()
+            report = analysis.analyze(root, root / "external.csv", workload, 0, 1)
+            self.assertTrue(any("tokens" in r for r in report["reasons"]))
+            self.assertFalse(report["meets_timing_target_in_this_run"])
+            frames[50]["title_token"] = "0"
+            save_frames()
+            report = analysis.analyze(root, root / "external.csv", workload, 0, 1)
+            self.assertTrue(any("token was not observed" in r for r in report["reasons"]))
+
     def test_transient_settings_changes_and_user_input_invalidate_fixed_camera_runs(self):
         valid = {"focus_lost": False, "runtime_exited_during_capture": False,
                  "settings_changed_during_capture": False, "input_policy": "fixed-camera",

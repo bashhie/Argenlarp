@@ -47,6 +47,42 @@ work, queue waits and readback, so it is not automatically idle hardware.
 Copy-queue GPU timestamps are unavailable in this patch. RT timing describes
 the marked build interval, not all ray traversal or the complete RT pipeline.
 
+The stage-attribution follow-up writes `cpu-stages.csv` and `gpu-stages.csv`
+when `--performance-gpu` is selected. CPU stage times reuse the submission
+boundaries already present for Tracy. Nested waits and host calls interrupt
+their parent stage, and the parent resumes after the nested scope. These are
+exclusive times per thread; simultaneous work on several threads can exceed
+the scene's elapsed time. Segment counts are timer segments, not API-call counts.
+These are QPC elapsed intervals, including descheduling and unmarked waits,
+not sampled CPU running time. The CSV's `work_ticks_total` is cumulative elapsed
+stage time; the analyzer labels the result `exclusive_elapsed_ms`.
+Names refer to existing source boundaries: the `Lock` stage includes work before
+the transition to `Plan`; use the separate submission-lock counter for actual
+mutex waiting. Cumulative samples include completed segments only.
+
+GPU categories partition each fence-completed list's existing query spans into
+draws, compute, RT builds, Ray Reconstruction, upscale, copies, preludes,
+presentation, other layer work and work preceding the first draw/dispatch.
+Draw categories include combined graphics stages; compute includes shader-side
+ray queries. Query spans also include work recorded after their named mark.
+They cannot isolate traversal, pixel shading or hardware RT-core utilization.
+Category totals at scene-window edges use a proportional estimate. Reversed
+queries and totals that do not partition a list are rejected by the analyzer.
+The same profiling argument also enables the existing `cardzones` named-work
+report in the runtime log, including shader hashes, submission gaps and sampled
+query-readback cost. It preserves the existing per-list query limit and reports
+marks omitted when that limit fills. No environment variable is injected.
+
+The analyzer streams long-session GPU records and uses a binary search for the
+nearest queue calibration. It retains only intervals inside the selected scene,
+keeps each queue's frequency, and subtracts integer ticks before conversion.
+Missing clocks stay unknown. Profiling results remain excluded from final native
+FPS acceptance even when source/presentation correlation succeeds.
+
+Reproduce this profiling arm with `series-stages.json`; the original
+`series-baseline.json` and `series.json` are retained. The stage arm omits the
+shader translator backport and leaves the original cache inputs unchanged.
+
 `memory.csv` samples process working set/private bytes, physical/commit
 headroom, local and non-local DXGI usage/budgets on the export worker. A bounded
 record channel never waits in a game frame. Lost records invalidate completeness.
