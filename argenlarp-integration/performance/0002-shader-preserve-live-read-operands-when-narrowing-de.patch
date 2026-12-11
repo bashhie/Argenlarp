@@ -1,0 +1,129 @@
+From 0ecce6f01355a8722cf90743ee126c43597981fe Mon Sep 17 00:00:00 2001
+From: linniers-dev <nico.agustin.cba@gmail.com>
+Date: Fri, 11 Dec 2026 16:40:23 -0300
+Subject: [PATCH 2/3] shader: preserve live read operands when narrowing dead
+ guarded selects
+
+---
+ crates/larp-shader/src/emit/bitcode/opt.rs | 94 ++++++++++++++++++++++
+ 1 file changed, 94 insertions(+)
+
+diff --git a/crates/larp-shader/src/emit/bitcode/opt.rs b/crates/larp-shader/src/emit/bitcode/opt.rs
+index f6b1e1f..4c77a14 100644
+--- a/crates/larp-shader/src/emit/bitcode/opt.rs
++++ b/crates/larp-shader/src/emit/bitcode/opt.rs
+@@ -6171,6 +6171,19 @@ impl Module {
+                 });
+             }
+         };
++        // VODKA v0.5.5 (8c65543, GPL-3.0-or-later): demand counts must
++        // exclude already-dead computations before walking guarded arms.
++        for (b, blk) in self.blocks.iter().enumerate() {
++            if !reached[b] {
++                continue;
++            }
++            for &id in blk.phis.iter().chain(&blk.body) {
++                if uses[id as usize] == 0 {
++                    dead_q.push(id);
++                }
++            }
++        }
++        drop_dead_uses(&mut dead_q, &mut uses, &self.insts, &self.funcs);
+ 
+         let mut changed = false;
+         let block_count = self.blocks.len();
+@@ -6180,6 +6193,9 @@ impl Module {
+             }
+             for idx in (0..self.blocks[b].body.len()).rev() {
+                 let s_id = self.blocks[b].body[idx];
++                if uses[s_id as usize] == 0 {
++                    continue;
++                }
+                 let Op::Select(cond, t, f) = self.insts[s_id as usize].op else {
+                     continue;
+                 };
+@@ -11512,6 +11528,84 @@ mod pr3145_tests {
+         }
+     }
+ 
++    #[test]
++    fn narrow_guarded_selects_skips_dead_select_sharing_operand_with_live_arm() {
++        // VODKA v0.5.5, 8c65543, GPL-3.0-or-later: a dead select must
++        // never specialize an operand still read by a live arm (#222).
++        let Kit { mut m, b: entry, pure: _, reads: _, writes } = kit();
++        let f32t = m.float();
++        let i32t = m.int(32);
++        let read_ty = m.func_ty(i32t, vec![i32t, i32t]);
++        m.ptr(read_ty);
++        let reads = m.function("dx.op.loadInput.i32", read_ty, Some(Attr::ReadNone), false);
++        let zero_i = m.i32(0);
++        let one_i = m.i32(1);
++        let two_i = m.i32(2);
++        let add_f = m.f32(1.5f32.to_bits());
++
++        let cond_src = m.call(entry, reads, vec![zero_i, zero_i]);
++        let new_val = m.call(entry, reads, vec![one_i, zero_i]);
++        let old_val = m.call(entry, reads, vec![two_i, zero_i]);
++        let cond = m.cmp(entry, pred::NE, cond_src, zero_i);
++        let sel1_i = m.select(entry, cond, new_val, old_val);
++        let v_f = m.cast(entry, Cast::Bitcast, sel1_i, f32t);
++        let updated_f = m.bin(entry, Bin::Add, v_f, add_f);
++        let mid_f = m.select(entry, cond, updated_f, v_f);
++        let mid_i = m.cast(entry, Cast::Bitcast, mid_f, i32t);
++        let outer_i = m.select(entry, cond, mid_i, zero_i);
++        m.call(entry, writes, vec![outer_i, zero_i]);
++        m.terminate(entry, Term::Ret);
++
++        let cases = [
++            [0u32, 2.0f32.to_bits(), 100.0f32.to_bits()],
++            [1u32, 2.0f32.to_bits(), 100.0f32.to_bits()],
++            [1u32, 0.25f32.to_bits(), 50.0f32.to_bits()],
++        ];
++        let expected: Vec<_> = cases.iter().map(|c| run(&m, c)[0].1[0]).collect();
++        // Exercise the exact pass before other cleanup can hide its bug.
++        m.narrow_guarded_selects();
++        for (case, want) in cases.iter().zip(expected) {
++            assert_eq!(run(&m, case)[0].1[0], want,
++                "dead select rewrote the shared live operand");
++        }
++    }
++
++    #[test]
++    fn narrow_guarded_selects_keeps_a_live_read_only_calls_operand() {
++        let Kit { mut m, b, writes, .. } = kit();
++        let i32t = m.int(32);
++        let f32t = m.float();
++        let read_ty = m.func_ty(i32t, vec![i32t, i32t]);
++        m.ptr(read_ty);
++        let input = m.function("dx.op.loadInput.i32", read_ty, Some(Attr::ReadNone), false);
++        let lookup = m.function("dx.op.cbufferLoadLegacy.i32", read_ty, Some(Attr::ReadOnly), false);
++        let zero = m.i32(0);
++        let one = m.i32(1);
++        let two = m.i32(2);
++        let zero_f = m.f32(0);
++        let c = m.call(b, input, vec![zero, zero]);
++        let new = m.call(b, input, vec![one, zero]);
++        let old = m.call(b, input, vec![two, zero]);
++        let cond = m.cmp(b, pred::NE, c, zero);
++        let inner = m.select(b, cond, new, old);
++        let shared = m.bin(b, Bin::Add, inner, one);
++        // A read-only call is a live consumer, but is not a safe passthrough
++        // for condition specialization. Texture reads have this property too.
++        let live_read = m.call(b, lookup, vec![shared, zero]);
++        let mid = m.select(b, cond, live_read, shared);
++        let mid_f = m.cast(b, Cast::Bitcast, mid, f32t);
++        let outer_f = m.select(b, cond, mid_f, zero_f);
++        let outer = m.cast(b, Cast::Bitcast, outer_f, i32t);
++        m.call(b, writes, vec![outer, zero]);
++        m.terminate(b, Term::Ret);
++        let cases = [[1, 2, 100], [1, 3, 50], [0, 2, 100]];
++        let expected: Vec<_> = cases.iter().map(|case| run(&m, case)).collect();
++        m.narrow_guarded_selects();
++        for (case, expected) in cases.iter().zip(expected) {
++            assert_eq!(run(&m, case), expected, "dead arm changed a live read's address");
++        }
++    }
++
+     #[test]
+     fn uniform_wave_read_lane_first_folds() {
+         let mut m = Module::default();

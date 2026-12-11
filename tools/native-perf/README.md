@@ -1,0 +1,101 @@
+# Native source-frame measurements
+
+Use `series-baseline.json` with `prepare.py --series` and
+`build-experimental.ps1 -SeriesPath` for profiling with the unchanged pinned
+translator and compatible existing shader/PSO entries. The default `series.json`
+also includes the independently tested shader correctness fix; its translator
+source identity changes. Neither path deletes an existing cache.
+
+The runtime implementation is applied to a separate derived VODKA workspace,
+starting at v0.5.4 plus the exact ArgenLARP F10 integration. Do not build the
+historical runtime in this product checkout for this experiment.
+
+`prepare.py` verifies the integration and ordered performance-patch SHA-256s,
+applies them in a new worktree and checks the resulting complete Git source-tree
+identity. `build-experimental.ps1` requires that exact clean source tree and
+records its commit, release flags and executable hash in a separate target
+directory. The experimental executable identifies itself as `perf-dev`; the
+production launcher's original hash approval remains intact.
+
+Use the runtime's explicit `run --performance-output <new-directory>` argument.
+It keeps graphics configuration and Frame Generation selection unchanged. The
+normal runtime path collects nothing. The argument accepts only a new directory
+outside the source tree; it never overwrites previous evidence. Optional
+`--performance-gpu` reuses existing cardzones queries and fence-completed
+readbacks. It adds profiling overhead and is excluded from final FPS acceptance.
+There are no new `LARP_*` switches.
+
+`frames.csv` records title PresentX calls with source IDs, origin tokens and QPC
+brackets, plus cumulative CPU preparation, host command-list batches, draws,
+dispatches, dynamic descriptor requests/slots/refusals and PSO counts. Output
+and upscaler render sizes are observed independently. Zero render size means
+unknown, never native resolution. A returned host-present result is a
+submission milestone; it does not prove a visible or distinct gameplay frame.
+The analyzer requires independent ETW correlation and gameplay observation.
+
+The measurement follow-up takes render dimensions from actual upscaler dispatches
+and clears them at each source present. A frame with conflicting sizes is
+ambiguous. Engine PID, workload QPC frequency and the final runtime hash are also
+checked. Complete intervals bracketing both scene-window edges are retained:
+the slow final frame cannot be discarded because its next frame is late.
+
+GPU intervals in `gpu-spans.csv` are per host graphics/compute command list,
+read only after its existing fence lands. `clocks.csv` retains GPU/QPC clock
+calibration. Never add graphics and compute durations to infer frame time:
+those queues overlap. A gap between timestamped lists can include uninstrumented
+work, queue waits and readback, so it is not automatically idle hardware.
+Copy-queue GPU timestamps are unavailable in this patch. RT timing describes
+the marked build interval, not all ray traversal or the complete RT pipeline.
+
+`memory.csv` samples process working set/private bytes, physical/commit
+headroom, local and non-local DXGI usage/budgets on the export worker. A bounded
+record channel never waits in a game frame. Lost records invalidate completeness.
+A crash or failed write leaves an `INCOMPLETE` marker. Normal shutdown flushes
+the files and records completeness in `capture.json`.
+
+Enter the reproducible scene with copied saves and warmed compatible caches.
+Call `measure.ps1` with the actual PID, expected image, PresentMon path, settings,
+save, route and scenario. It verifies the PID and FG Off, hashes inputs, records
+QPC, and captures a 15-second warm-up plus 120 seconds by default. It changes no
+settings or inherited environment. Use 300-second measurements for each of the
+five final stress runs. `nvprofile_read.py` reads the existing driver profile
+without setting it; the pinned runtime otherwise tries to set its shader heap
+bit at startup, which this program forbids changing for a benchmark.
+
+`run.ps1` replays an existing production launcher preview with a verified runtime
+and a fresh copy of an immutable data template. It records data/settings hashes,
+argv, image identity and shutdown logs without modifying the template. This is
+explicitly a command replay, not certification of a launcher that rejects its
+preserved settings. Candidate binaries require their matching dependencies in
+an isolated runtime directory. Do not replace the production launcher's approved
+hash or installed executable.
+
+`measure.ps1 -InputPolicy fixed-camera` invalidates runs with external input,
+focus loss, runtime exit or any observed settings change. Five seconds of extra
+capture cover tool startup and the complete final interval; these seconds do
+not extend the requested analysis window. A preserved baseline lacking engine
+telemetry can be analyzed with `--external-baseline`; its result always states
+that independent source-frame verification is unavailable and cannot pass native
+FPS acceptance.
+
+Record gameplay and visual observations in the workload only after making
+them. Then run:
+
+```powershell
+python tools/native-perf/analyze.py --capture <engine-capture> --presentmon <run>/presentmon.csv --workload <run>/workload.json --output <new-report.json>
+python -m unittest discover -s tools/native-perf -p 'test_*.py' -v
+```
+
+The report matches the actual DXGI Present QPC (`TimeInQPC`), not
+`CPUStartQPC`, to the title's call bracket. Multiple swap chains, missing or
+duplicated IDs/tokens, generated/unknown external frames, active FG, incomplete
+coverage and changed settings prevent acceptance. Lows use the mean duration
+of the slowest 1%/0.1% of frames; percentiles use linear interpolation. Every
+frame above 16.667 ms is counted. A single report can be TESTED; five separate
+five-minute stress runs and functional/memory validation are still required.
+
+Current limitations: no per-core effective clocks/temperatures, CPU cache-miss
+data, resource-eviction counter or copy-engine timeline. Use ETW/WPA and an
+installed hardware profiler for these. CPU preparation is cumulative submission
+work, excludes earlier lock waits and is not GPU time. Baseline startup captures
+remain startup evidence, regardless of an overlay's FPS value.

@@ -1,0 +1,318 @@
+From e239f0296b580274d8f09de5fce8c1260d037f5f Mon Sep 17 00:00:00 2001
+From: linniers-dev <nico.agustin.cba@gmail.com>
+Date: Fri, 11 Dec 2026 17:18:54 -0300
+Subject: [PATCH] perf: require per-frame dispatch dimensions and capture
+ process identity
+
+---
+ crates/larp-gpu/src/dlss.rs       |  2 +-
+ crates/larp-gpu/src/nativeperf.rs | 89 ++++++++++++++++++++++++----
+ crates/larp-gpu/src/nvprofile.rs  | 98 +++++++++++++++----------------
+ 3 files changed, 128 insertions(+), 61 deletions(-)
+
+diff --git a/crates/larp-gpu/src/dlss.rs b/crates/larp-gpu/src/dlss.rs
+index 38fceff..9d92e82 100644
+--- a/crates/larp-gpu/src/dlss.rs
++++ b/crates/larp-gpu/src/dlss.rs
+@@ -324,7 +324,6 @@ pub fn render_size(width: i32, height: i32) -> (i32, i32) {
+         lines.min(output / GRID).max(1) * GRID
+     };
+     let render_width = side(width);
+-    crate::nativeperf::render_size(render_width, side(height));
+     if width > 0 {
+         RENDER_RATIO.store((render_width as f32 / width as f32).to_bits(), Relaxed);
+     }
+@@ -1490,6 +1489,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+     }
+     let scale: [f32; 2] = [read(desc, 0x170), read(desc, 0x174)];
+     let render: [u32; 2] = [read(desc, 0x178), read(desc, 0x17C)];
++    crate::nativeperf::render_size(render);
+     let upscale: [u32; 2] = [read(desc, 0x180), read(desc, 0x184)];
+     let frame_ms: f32 = read(desc, 0x190);
+     let pre_exposure: f32 = read(desc, 0x194);
+diff --git a/crates/larp-gpu/src/nativeperf.rs b/crates/larp-gpu/src/nativeperf.rs
+index c665a15..092a554 100644
+--- a/crates/larp-gpu/src/nativeperf.rs
++++ b/crates/larp-gpu/src/nativeperf.rs
+@@ -33,7 +33,39 @@ static DESCRIPTOR_REFUSALS: AtomicU64 = AtomicU64::new(0);
+ static SUBMIT_WALL_US: AtomicU64 = AtomicU64::new(0);
+ static SUBMIT_LOCK_US: AtomicU64 = AtomicU64::new(0);
+ static OUTPUT_SIZE: AtomicU64 = AtomicU64::new(0);
+-static RENDER_SIZE: AtomicU64 = AtomicU64::new(0);
++static RENDER_SIZE: RenderSize = RenderSize::new();
++
++struct RenderSize {
++    size: AtomicU64,
++    ambiguous: AtomicBool,
++}
++
++impl RenderSize {
++    const fn new() -> Self {
++        Self {
++            size: AtomicU64::new(0),
++            ambiguous: AtomicBool::new(false),
++        }
++    }
++
++    fn observe(&self, [width, height]: [u32; 2]) {
++        if width == 0 || height == 0 {
++            return;
++        }
++        let size = (u64::from(width) << 32) | u64::from(height);
++        let previous = self.size.swap(size, Relaxed);
++        if previous != 0 && previous != size {
++            self.ambiguous.store(true, Relaxed);
++        }
++    }
++
++    fn take(&self) -> (u64, bool) {
++        (
++            self.size.swap(0, Relaxed),
++            self.ambiguous.swap(false, Relaxed),
++        )
++    }
++}
+ 
+ struct Capture {
+     sender: SyncSender<Event>,
+@@ -60,6 +92,7 @@ struct Frame {
+     submit_lock_us: u64,
+     output: u64,
+     render: u64,
++    render_ambiguous: bool,
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -170,6 +203,7 @@ pub(crate) fn present_end(source_id: u64, begin_qpc: u64, rendered: bool) {
+     if !active() {
+         return;
+     }
++    let (render, render_ambiguous) = RENDER_SIZE.take();
+     emit(Event::Frame(Frame {
+         source_id,
+         token: crate::frame::current(),
+@@ -192,7 +226,8 @@ pub(crate) fn present_end(source_id: u64, begin_qpc: u64, rendered: bool) {
+         submit_wall_us: SUBMIT_WALL_US.load(Relaxed),
+         submit_lock_us: SUBMIT_LOCK_US.load(Relaxed),
+         output: OUTPUT_SIZE.load(Relaxed),
+-        render: RENDER_SIZE.load(Relaxed),
++        render,
++        render_ambiguous,
+     }));
+ }
+ 
+@@ -230,17 +265,19 @@ pub(crate) fn landed(span: GpuSpan) {
+     }
+ }
+ 
+-/// Observed resource sizes, rather than a size inferred from the selected
+-/// upscaler name. Zero means no upscaler render size was observed yet.
++/// The output plane's observed resource size.
+ pub(crate) fn output_size(width: u32, height: u32) {
+     if active() {
+         OUTPUT_SIZE.store((u64::from(width) << 32) | u64::from(height), Relaxed);
+     }
+ }
+ 
+-pub(crate) fn render_size(width: i32, height: i32) {
+-    if active() && width > 0 && height > 0 {
+-        RENDER_SIZE.store(((width as u64) << 32) | height as u64, Relaxed);
++/// Actual dimensions from the upscaler dispatch, not its settings query. Reset
++/// at each source present: a menu or skipped dispatch cannot inherit a previous
++/// world's size. Multiple different sizes are reported as ambiguous.
++pub(crate) fn render_size([width, height]: [u32; 2]) {
++    if active() {
++        RENDER_SIZE.observe([width, height]);
+     }
+ }
+ 
+@@ -293,7 +330,7 @@ impl Files {
+         };
+         writeln!(
+             files.frames,
+-            "source_id,origin_token,begin_qpc,end_qpc,rendered,prepare_us_total,graphics_lists_total,compute_lists_total,graphics_executes_total,compute_executes_total,draws_total,dispatches_total,descriptor_requests_total,descriptor_slots_total,descriptor_refusals_total,pso_made_total,pso_loaded_total,pso_active,pso_pending,generated_each,xess_presenting,submit_wall_us_total,submit_lock_us_total,output_width,output_height,render_width,render_height"
++            "source_id,origin_token,begin_qpc,end_qpc,rendered,prepare_us_total,graphics_lists_total,compute_lists_total,graphics_executes_total,compute_executes_total,draws_total,dispatches_total,descriptor_requests_total,descriptor_slots_total,descriptor_refusals_total,pso_made_total,pso_loaded_total,pso_active,pso_pending,generated_each,xess_presenting,submit_wall_us_total,submit_lock_us_total,output_width,output_height,render_width,render_height,render_ambiguous"
+         )?;
+         writeln!(
+             files.gpu,
+@@ -382,7 +419,7 @@ fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::
+                 has_frame = true;
+                 writeln!(
+                     files.frames,
+-                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
++                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                     f.source_id,
+                     f.token,
+                     f.begin_qpc,
+@@ -409,7 +446,8 @@ fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::
+                     f.output >> 32,
+                     f.output & 0xffff_ffff,
+                     f.render >> 32,
+-                    f.render & 0xffff_ffff
++                    f.render & 0xffff_ffff,
++                    u8::from(f.render_ambiguous)
+                 )?;
+             }
+             Ok(Event::Gpu(s)) => {
+@@ -439,8 +477,9 @@ fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::
+     }
+     files.flush()?;
+     let dropped = LOST.load(Relaxed);
++    let process_id = std::process::id();
+     let metadata = format!(
+-        "{{\n  \"schema\": \"argenlarp-native-perf@1\",\n  \"qpc_frequency\": {frequency},\n  \"gpu_timestamps\": {gpu},\n  \"dropped_records\": {dropped},\n  \"normal_shutdown\": true,\n  \"cpu_prepare_is_cumulative_work\": true\n}}\n"
++        "{{\n  \"schema\": \"argenlarp-native-perf@1\",\n  \"process_id\": {process_id},\n  \"qpc_frequency\": {frequency},\n  \"gpu_timestamps\": {gpu},\n  \"dropped_records\": {dropped},\n  \"normal_shutdown\": true,\n  \"render_size_source\": \"upscaler_dispatch_per_present\",\n  \"cpu_prepare_is_cumulative_work\": true\n}}\n"
+     );
+     fs::write(files.directory.join("capture.json"), metadata)?;
+     fs::remove_file(files.directory.join("INCOMPLETE"))?;
+@@ -451,6 +490,34 @@ fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn dispatch_observations_expire_each_frame_and_conflicting_sizes_remain_ambiguous() {
++        let observed = RenderSize::new();
++        let packed = (1120u64 << 32) | 624;
++        observed.observe([1120, 624]);
++        observed.observe([1120, 624]);
++        assert_eq!(observed.take(), (packed, false));
++        assert_eq!(
++            observed.take(),
++            (0, false),
++            "a menu cannot inherit a world render size"
++        );
++        observed.observe([0, 0]);
++        assert_eq!(
++            observed.take(),
++            (0, false),
++            "invalid dimensions remain unknown"
++        );
++        observed.observe([1920, 1080]);
++        observed.observe([1120, 624]);
++        assert_eq!(observed.take(), (packed, true));
++        assert_eq!(
++            observed.take(),
++            (0, false),
++            "ambiguity expires with its source frame"
++        );
++    }
++
+     #[test]
+     fn an_existing_capture_is_never_overwritten() {
+         let root = std::env::temp_dir().join(format!(
+diff --git a/crates/larp-gpu/src/nvprofile.rs b/crates/larp-gpu/src/nvprofile.rs
+index 345c0c6..79f43c3 100644
+--- a/crates/larp-gpu/src/nvprofile.rs
++++ b/crates/larp-gpu/src/nvprofile.rs
+@@ -500,6 +500,55 @@ pub(crate) fn apply() {
+     }
+ }
+ 
++/// `larp nvprofile`: [`ensure`], said in one line on standard output. The
++/// exit code: 0 the setting is set (now or before), 1 a step failed, 2 the
++/// write needs administrator rights, 3 nothing to do here (no NVIDIA
++/// driver settings).
++pub fn command() -> i32 {
++    let path = std::env::current_exe()
++        .map_or_else(|_| "this program".to_owned(), |p| p.display().to_string());
++    match ensure() {
++        Outcome::NotHere(why) => {
++            println!("NVIDIA driver profile: nothing to set here ({why})");
++            3
++        }
++        Outcome::Set(now) => {
++            println!(
++                "NVIDIA driver profile: the shader heap setting is set for {path} ({SETTING:#010x} = {now:#010x})"
++            );
++            0
++        }
++        Outcome::Written(Done { added, before, now }) => {
++            let profile = if added {
++                format!(" in profile \"{PROFILE}\", the program added to it")
++            } else {
++                String::new()
++            };
++            println!(
++                "NVIDIA driver profile: the shader heap setting written for {path}{profile} ({SETTING:#010x}: \
++                 {before:#010x} -> {now:#010x})"
++            );
++            0
++        }
++        Outcome::Refused {
++            why,
++            needs_administrator,
++        } => {
++            if needs_administrator {
++                println!(
++                    "NVIDIA driver profile: writing the shader heap setting needs administrator rights ({why})"
++                );
++                2
++            } else {
++                println!(
++                    "NVIDIA driver profile: the shader heap setting could not be written ({why})"
++                );
++                1
++            }
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod read_only_tests {
+     use super::*;
+@@ -595,52 +644,3 @@ mod read_only_tests {
+         );
+     }
+ }
+-
+-/// `larp nvprofile`: [`ensure`], said in one line on standard output. The
+-/// exit code: 0 the setting is set (now or before), 1 a step failed, 2 the
+-/// write needs administrator rights, 3 nothing to do here (no NVIDIA
+-/// driver settings).
+-pub fn command() -> i32 {
+-    let path = std::env::current_exe()
+-        .map_or_else(|_| "this program".to_owned(), |p| p.display().to_string());
+-    match ensure() {
+-        Outcome::NotHere(why) => {
+-            println!("NVIDIA driver profile: nothing to set here ({why})");
+-            3
+-        }
+-        Outcome::Set(now) => {
+-            println!(
+-                "NVIDIA driver profile: the shader heap setting is set for {path} ({SETTING:#010x} = {now:#010x})"
+-            );
+-            0
+-        }
+-        Outcome::Written(Done { added, before, now }) => {
+-            let profile = if added {
+-                format!(" in profile \"{PROFILE}\", the program added to it")
+-            } else {
+-                String::new()
+-            };
+-            println!(
+-                "NVIDIA driver profile: the shader heap setting written for {path}{profile} ({SETTING:#010x}: \
+-                 {before:#010x} -> {now:#010x})"
+-            );
+-            0
+-        }
+-        Outcome::Refused {
+-            why,
+-            needs_administrator,
+-        } => {
+-            if needs_administrator {
+-                println!(
+-                    "NVIDIA driver profile: writing the shader heap setting needs administrator rights ({why})"
+-                );
+-                2
+-            } else {
+-                println!(
+-                    "NVIDIA driver profile: the shader heap setting could not be written ({why})"
+-                );
+-                1
+-            }
+-        }
+-    }
+-}
+-- 
+2.42.0.windows.2
+
