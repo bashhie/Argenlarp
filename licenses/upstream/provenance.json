@@ -1,0 +1,32 @@
+[
+  {
+    "file": "alloc-stdlib-0.3.0.txt",
+    "source": "https://raw.githubusercontent.com/dropbox/rust-alloc-no-stdlib/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE",
+    "noticeSha256": "265e2203eac1c31e6e99f8492382a0e6119e7682f9142a2975fa7a1046e74deb"
+  },
+  {
+    "file": "iced-x86-1.22.0.txt",
+    "source": "https://raw.githubusercontent.com/icedland/iced/cae65b1e90451f22c65f580d4acc752c8a486754/LICENSE.txt",
+    "noticeSha256": "364388d410cb8049ad6b2f9d7ce8f45b163f3cab804477bdc81a9dc558120d47"
+  },
+  {
+    "file": "selectors-0.41.0.txt",
+    "source": "https://www.mozilla.org/media/MPL/2.0/index.txt",
+    "noticeSha256": "ae9185f5e59f2220e3143ace1a4739b1833a45d06bd5c11b55fd642e79c53fc0"
+  },
+  {
+    "file": "webview2-com-0.39.1.txt",
+    "source": "https://raw.githubusercontent.com/wravery/webview2-rs/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE",
+    "noticeSha256": "610a0ce95b33fce215756252b7edb848e3bc4bcfae57a1b1f699463362d3a776"
+  },
+  {
+    "file": "webview2-com-macros-0.8.1.txt",
+    "source": "https://raw.githubusercontent.com/wravery/webview2-rs/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE",
+    "noticeSha256": "842fc1341af3beaf4cab7fae9381a562988e97313dc6856df64d616b2957c795"
+  },
+  {
+    "file": "webview2-com-sys-0.39.1.txt",
+    "source": "https://raw.githubusercontent.com/wravery/webview2-rs/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE",
+    "noticeSha256": "610a0ce95b33fce215756252b7edb848e3bc4bcfae57a1b1f699463362d3a776"
+  }
+]
