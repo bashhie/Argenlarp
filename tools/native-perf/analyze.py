@@ -193,6 +193,79 @@ def stage_summary(capture: Path, begin: int, end: int, frequency: int) -> dict:
     return result
 
 
+TRANSFER_CLASSES = ("fed_heap", "buffer_object", "taken_buffer", "geometry")
+
+
+def transfer_summary(capture: Path, begin: int, end: int, frequency: int) -> dict | None:
+    """Count submitted bytes, keeping overlapping input writes distinct.
+
+    A batch crossing either window boundary is excluded whole. Splitting its
+    bytes by elapsed time would invent bandwidth observations. Host preparation
+    durations include driver calls/descheduling and are never called GPU time.
+    """
+    path = capture / "transfers.csv"
+    if not path.exists():
+        return None
+    if frequency <= 0 or end <= begin:
+        raise ValueError("Invalid transfer clock or scene window")
+    routes, crossing = {}, 0
+    for row in iter_csv(path):
+        left, right = int(row["begin_qpc"]), int(row["end_qpc"])
+        if right < left:
+            raise ValueError("Transfer preparation timestamps moved backwards")
+        if right <= begin or left >= end:
+            continue
+        if left < begin or right > end:
+            crossing += 1
+            continue
+        route = row["route"]
+        if route not in ("copy_queue", "graphics_scatter"):
+            raise ValueError("Unknown upload route")
+        counts = {key: int(row[key]) for direction in ("input", "output")
+                  for category in TRANSFER_CLASSES for unit in ("copies", "bytes")
+                  for key in (f"{direction}_{category}_{unit}",)}
+        if any(value < 0 for value in counts.values()):
+            raise ValueError("Negative transfer counter")
+        # Span splitting can increase operation count, but no class may send
+        # more bytes than its input. The planner never bridges destination gaps.
+        if any(counts[f"output_{category}_bytes"] > counts[f"input_{category}_bytes"]
+               for category in TRANSFER_CLASSES):
+            raise ValueError("Submitted bytes exceed upload input")
+        if any(counts[f"{direction}_{category}_bytes"] and not counts[f"{direction}_{category}_copies"]
+               for direction in ("input", "output") for category in TRANSFER_CLASSES):
+            raise ValueError("Upload bytes have no corresponding operations")
+        bucket = routes.setdefault(route, {"batches": 0, "host_preparation_ms_sum": 0.,
+                                          "host_preparation_ms_max": 0., "totals": {key: 0 for key in counts}})
+        bucket["batches"] += 1
+        elapsed = (right - left) * 1000 / frequency
+        bucket["host_preparation_ms_sum"] += elapsed
+        bucket["host_preparation_ms_max"] = max(bucket["host_preparation_ms_max"], elapsed)
+        for key, value in counts.items():
+            bucket["totals"][key] += value
+    return {"routes": routes, "boundary_batches_excluded": crossing,
+            "note": "CPU-observed batches submitted to the host; not GPU transfer duration, PCIe bandwidth, eviction counts or residency. Scatter operation counts describe planned ranges, not shader dispatches."}
+
+
+def memory_budget_summary(rows: list[dict]) -> dict:
+    """DXGI allocation usage and a dynamic budget are not physical residency."""
+    result = {}
+    for segment in ("local", "nonlocal"):
+        samples = [(int(row[f"{segment}_used_bytes"]), int(row[f"{segment}_budget_bytes"]))
+                   for row in rows if row.get(f"{segment}_used_bytes") and row.get(f"{segment}_budget_bytes")]
+        if any(used < 0 or budget < 0 for used, budget in samples):
+            raise ValueError("Negative DXGI memory sample")
+        result[segment] = {
+            "coverage": len(samples),
+            "usage_peak_bytes": max((used for used, _ in samples), default=None),
+            "budget_min_bytes": min((budget for _, budget in samples), default=None),
+            "budget_max_bytes": max((budget for _, budget in samples), default=None),
+            "samples_over_contemporaneous_budget": sum(used > budget for used, budget in samples),
+            "max_over_budget_bytes": max((max(0, used - budget) for used, budget in samples), default=None),
+        }
+    result["note"] = "QueryVideoMemoryInfo allocation accounting. Over-budget usage is evidence of pressure; actual evictions, local residency and PCIe transfer cost require separate tracing."
+    return result
+
+
 def external_timing(rows: list[dict]) -> dict:
     report = {}
     for column in ("MsCPUBusy", "MsCPUWait", "MsGPULatency", "MsGPUTime", "MsGPUBusy", "MsGPUWait", "MsInPresentAPI"):
@@ -370,6 +443,8 @@ def analyze(capture: Path, presentmon: Path, workload: dict, warmup: float, dura
         reasons.append("FG-disabled configuration is not verified")
     if workload.get("presentmon_exit_code") != 0:
         reasons.append("PresentMon did not report a successful capture exit")
+    if not workload.get("runtime_environment_sha256"):
+        reasons.append("Runtime launch environment identity was not recorded")
     elapsed = sum(intervals) / 1000
     if elapsed < duration - max(.25, duration * .005):
         reasons.append("Scene window coverage is shorter than requested")
@@ -411,9 +486,11 @@ def analyze(capture: Path, presentmon: Path, workload: dict, warmup: float, dura
             "external_present_intervals": external,
             "external_timing_ms": external_timing([p for p in selected if int(p["ProcessID"]) == int(workload["process_id"])]),
             "observed_dimensions_output_then_render": sorted(resolutions), "memory_peaks": peaks,
+            "memory_budget": memory_budget_summary(memory),
             "counter_deltas": counters,
              "gpu_timestamp_intervals": gpu_summary(capture, begin, end, frequency),
-             "stage_attribution": stage_summary(capture, begin, end, frequency),
+              "stage_attribution": stage_summary(capture, begin, end, frequency),
+              "upload_preparation": transfer_summary(capture, begin, end, frequency),
             "cpu_preparation_work_ms_mean": statistics.fmean(cpu),
             "cpu_preparation_note": "cumulative work; excludes lock waits before the existing prepare interval; not frame wall time",
             "meets_timing_target_in_this_run": not reasons and metrics["one_percent_low_fps"] >= 60

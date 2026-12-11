@@ -60,6 +60,24 @@ Names refer to existing source boundaries: the `Lock` stage includes work before
 the transition to `Plan`; use the separate submission-lock counter for actual
 mutex waiting. Cumulative samples include completed segments only.
 
+`series-transfers-tested.json` also records render sizes on the submitted recording,
+the title plane's frame token, and sampled memory pools. It includes the
+preserved unfinished stage work plus upload attribution. `transfers.csv` records
+successful host batches with submission IDs, QPC preparation brackets and
+input/output counts and bytes for fed-heap, buffer-object, taken-buffer and
+geometry uploads. Copy-queue and graphics scatter routes remain separate.
+Overwritten input bytes are not counted as submitted bytes. Scatter counts name
+the planner's ranges, not shader dispatches. These records establish neither
+PCIe bandwidth nor GPU copy duration. Batches crossing scene edges are excluded
+whole by the analyzer; it never distributes their bytes proportionally.
+
+The CPU stages `HeapDrain`, `OwnedDrain`, `CopyPlan` and `CopyAllocator` split
+the aggregate `SmallSend` work. They use the existing exclusive scope timers
+only with `--performance-gpu`. The transfer export performs no input walk when
+profiling is disabled and adds no queue waits or barriers. The analyzer also
+reports each DXGI sample against its contemporaneous budget; this is allocation
+accounting and cannot establish an eviction or physical residency by itself.
+
 GPU categories partition each fence-completed list's existing query spans into
 draws, compute, RT builds, Ray Reconstruction, upscale, copies, preludes,
 presentation, other layer work and work preceding the first draw/dispatch.
@@ -106,6 +124,12 @@ preserved settings. Candidate binaries require their matching dependencies in
 an isolated runtime directory. Do not replace the production launcher's approved
 hash or installed executable.
 
+Pass `-LaunchRecord <launch>/process.json` to `measure.ps1` for the actual child
+environment fingerprint. The record must match the PID, image hash and settings
+path. Data/bindings isolation paths are normalized; rendering and scheduling
+switches remain exact. A source-frame report without this identity cannot pass
+acceptance or enter the repeated-run comparison.
+
 `measure.ps1 -InputPolicy fixed-camera` invalidates runs with external input,
 focus loss, runtime exit or any observed settings change. Five seconds of extra
 capture cover tool startup and the complete final interval; these seconds do
@@ -119,6 +143,7 @@ them. Then run:
 
 ```powershell
 python tools/native-perf/analyze.py --capture <engine-capture> --presentmon <run>/presentmon.csv --workload <run>/workload.json --output <new-report.json>
+python tools/native-perf/compare.py --before <baseline-1.json> <baseline-2.json> <baseline-3.json> --after <candidate-1.json> <candidate-2.json> <candidate-3.json> --output <new-comparison.json>
 python -m unittest discover -s tools/native-perf -p 'test_*.py' -v
 ```
 

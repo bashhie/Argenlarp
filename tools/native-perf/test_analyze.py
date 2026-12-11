@@ -36,7 +36,8 @@ def capture_fixture():
         workload = {"process_id": 42, "qpc_frequency": 1000, "scene_start_qpc": 1000,
                     "runtime_sha256": "a" * 64, "runtime_sha256_after": "a" * 64,
                     "settings_sha256_before": "b" * 64, "settings_sha256_after": "b" * 64,
-                    "save_sha256": "c" * 64, "route_id": "test-only-fixture", "scenario": "interior",
+                     "save_sha256": "c" * 64, "route_id": "test-only-fixture", "scenario": "interior",
+                     "runtime_environment_sha256": "d" * 64,
                     "frame_generation_disabled": True, "presentmon_exit_code": 0,
                     "focus_lost": False, "runtime_exited_during_capture": False,
                     "settings_changed_during_capture": False,
@@ -67,6 +68,7 @@ class AnalysisTests(unittest.TestCase):
             self.assertEqual(valid["status"], "TESTED")
             self.assertEqual(valid["independent_correlation"]["matched"], 101)
             for key, invalid, reason in (("qpc_frequency", 2000, "frequencies"),
+                                         ("runtime_environment_sha256", None, "environment identity"),
                                          ("runtime_sha256_after", "d" * 64, "Runtime identity")):
                 changed = workload | {key: invalid}
                 report = analysis.analyze(root, root / "external.csv", changed, 0, 1)

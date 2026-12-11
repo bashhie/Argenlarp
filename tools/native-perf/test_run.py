@@ -46,6 +46,13 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual((template / "settings.ini").read_bytes(), settings)
             self.assertEqual((output / "data/settings.ini").read_bytes(), settings)
             self.assertEqual(record["settings_sha256_before"], record["settings_sha256_after"])
+            second = root / "second isolated launch"
+            repeated = self.run_fixture(root, second)
+            self.assertEqual(repeated.returncode, 0, repeated.stdout + repeated.stderr)
+            other = json.loads((second / "process.json").read_text(encoding="utf-8-sig"))
+            self.assertEqual(record["runtime_environment_sha256"], other["runtime_environment_sha256"])
+            self.assertEqual(len(record["runtime_environment_sha256"]), 64)
+            self.assertNotEqual(record["settings_path"], other["settings_path"])
             refused = self.run_fixture(root, output)
             self.assertNotEqual(refused.returncode, 0)
             self.assertEqual((output / "process.json").read_bytes(), record_bytes)

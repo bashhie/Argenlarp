@@ -1,0 +1,391 @@
+From 3d31dd7ca3005c10a13d8639cc48f66d7e7f5f3f Mon Sep 17 00:00:00 2001
+From: linniers-dev <nico.agustin.cba@gmail.com>
+Date: Fri, 11 Dec 2026 18:47:48 -0300
+Subject: [PATCH] perf: attribute upload planning and submitted transfer
+ batches
+
+---
+ crates/larp-gpu/src/heapfeed.rs             |   1 +
+ crates/larp-gpu/src/host.rs                 |  24 +++-
+ crates/larp-gpu/src/nativeperf.rs           |  10 +-
+ crates/larp-gpu/src/nativeperf/stages.rs    |  22 ++-
+ crates/larp-gpu/src/nativeperf/transfers.rs | 147 ++++++++++++++++++++
+ crates/larp-gpu/src/submitzones.rs          |   2 +-
+ 6 files changed, 201 insertions(+), 5 deletions(-)
+ create mode 100644 crates/larp-gpu/src/nativeperf/transfers.rs
+
+diff --git a/crates/larp-gpu/src/heapfeed.rs b/crates/larp-gpu/src/heapfeed.rs
+index 367b571..32b2c50 100644
+--- a/crates/larp-gpu/src/heapfeed.rs
++++ b/crates/larp-gpu/src/heapfeed.rs
+@@ -2988,6 +2988,7 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
+     if !QUEUED.load(Ordering::Acquire) {
+         return;
+     }
++    let _profile = crate::nativeperf::stages::CpuScope::detail(crate::nativeperf::stages::Detail::HeapDrain);
+     thread_local! {
+         static SPARE: std::cell::RefCell<Vec<Queued>> = const { std::cell::RefCell::new(Vec::new()) };
+     }
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 781213f..b7b6709 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -379,6 +379,7 @@ pub(crate) enum CopyClass {
+ 
+ /// How many [`CopyClass`]es there are.
+ const COPY_CLASSES: usize = 4;
++const _: () = assert!(COPY_CLASSES * 2 == crate::nativeperf::transfers::COUNTS);
+ 
+ /// A copy the copy queue makes ([`Host::copy_send`]): `len` bytes from
+ /// `offset` of upload buffer `from` to offset `at` of buffer `to` in the
+@@ -7059,7 +7060,10 @@ impl Host {
+     /// orders a CPU write into it against that.
+     fn small_send(&self, number: u64, coalesce: Option<&mut PreludeSends>) {
+         let _zone = larp_tracy::zone!("small_send");
+-        let owned = if crate::shadow::owned_sends_waiting() { crate::shadow::owned_sends(number) } else { Vec::new() };
++        let owned = {
++            let _profile = crate::nativeperf::stages::CpuScope::detail(crate::nativeperf::stages::Detail::OwnedDrain);
++            if crate::shadow::owned_sends_waiting() { crate::shadow::owned_sends(number) } else { Vec::new() }
++        };
+         if owned.is_empty() {
+             return;
+         }
+@@ -7213,6 +7217,9 @@ impl Host {
+         let Some(scatter) = HEAP_SCATTER.get_or_init(|| HeapScatter::init(self)).as_ref() else {
+             return false;
+         };
++        let profile = crate::nativeperf::transfers::Batch::begin(number,
++            crate::nativeperf::transfers::Route::GraphicsScatter,
++            copies.iter().map(|copy| (copy.class as usize, copy.len)));
+         let _zone = larp_tracy::zone!("heap scatter upload");
+         const CHUNK_BYTES: u64 = 16 * 1024;
+         let upload = |index: usize| copies[index].upload();
+@@ -7321,6 +7328,9 @@ impl Host {
+         keep_small(number, (lease, list), Vec::new());
+         COPY_COUNTS[2 * CopyClass::Heap as usize].fetch_add(sent_copies, Ordering::Relaxed);
+         COPY_COUNTS[2 * CopyClass::Heap as usize + 1].fetch_add(sent_bytes, Ordering::Relaxed);
++        if let Some(profile) = profile {
++            profile.sent([sent_copies, sent_bytes, 0, 0, 0, 0, 0, 0]);
++        }
+         true
+     }
+ 
+@@ -7328,6 +7338,7 @@ impl Host {
+     /// this thread's copy allocators: one whose submission has finished, or
+     /// a new one. [`keep_copy`] keeps it once it is closed and sent.
+     fn copy_list(&self) -> Option<Small> {
++        let _profile = crate::nativeperf::stages::CpuScope::detail(crate::nativeperf::stages::Detail::CopyAllocator);
+         let finished = FINISHED.load(Ordering::Acquire);
+         let kept = {
+             let mut pool = COPY_LISTS.lock().unwrap_or_else(|e| e.into_inner());
+@@ -7364,8 +7375,14 @@ impl Host {
+         if copies.is_empty() {
+             return;
+         }
++        let profile = crate::nativeperf::transfers::Batch::begin(number,
++            crate::nativeperf::transfers::Route::CopyQueue,
++            copies.iter().map(|copy| (copy.class as usize, copy.len)));
+         let upload = |index: usize| copies[index].upload();
+-        let plan = copy_stream::prepare(copies.len(), upload);
++        let plan = {
++            let _profile = crate::nativeperf::stages::CpuScope::detail(crate::nativeperf::stages::Detail::CopyPlan);
++            copy_stream::prepare(copies.len(), upload)
++        };
+         if plan.is_empty() {
+             return;
+         }
+@@ -7391,6 +7408,9 @@ impl Host {
+         if let Err(e) = sent {
+             fail(format_args!("copies could not be sent on the copy queue ({e})"));
+         }
++        if let Some(profile) = profile {
++            profile.sent(counts);
++        }
+         keep_copy(number, (lease, list));
+         for (counter, count) in COPY_COUNTS.iter().zip(counts) {
+             if count != 0 {
+diff --git a/crates/larp-gpu/src/nativeperf.rs b/crates/larp-gpu/src/nativeperf.rs
+index 1f52f20..14124a9 100644
+--- a/crates/larp-gpu/src/nativeperf.rs
++++ b/crates/larp-gpu/src/nativeperf.rs
+@@ -21,6 +21,7 @@ use std::thread::JoinHandle;
+ use std::time::{Duration, Instant};
+ 
+ pub(crate) mod stages;
++pub(crate) mod transfers;
+ 
+ static ACTIVE: AtomicBool = AtomicBool::new(false);
+ static GPU: AtomicBool = AtomicBool::new(false);
+@@ -129,6 +130,7 @@ pub(crate) struct GpuSpan {
+ enum Event {
+     Frame(Frame),
+     Gpu(GpuSpan),
++    Transfer(transfers::Batch),
+     Stop,
+ }
+ 
+@@ -345,6 +347,7 @@ struct Files {
+     cpu_stages: BufWriter<File>,
+     gpu_stages: BufWriter<File>,
+     memory_pools: BufWriter<File>,
++    transfers: BufWriter<File>,
+ }
+ 
+ impl Files {
+@@ -364,6 +367,7 @@ impl Files {
+             cpu_stages: make("cpu-stages.csv")?,
+             gpu_stages: make("gpu-stages.csv")?,
+             memory_pools: make("memory-pools.csv")?,
++            transfers: make("transfers.csv")?,
+         };
+         writeln!(
+             files.frames,
+@@ -383,6 +387,7 @@ impl Files {
+         for stage in stages::GPU_NAMES { write!(files.gpu_stages, ",{stage}_ticks")?; }
+         writeln!(files.gpu_stages)?;
+         writeln!(files.memory_pools, "qpc,pool,card_allocation_bytes,pc_allocation_bytes,card_heap_free_bytes,pc_heap_free_bytes,streamed_heap_free_bytes")?;
++        transfers::Batch::header(&mut files.transfers)?;
+         Ok(files)
+     }
+ 
+@@ -393,7 +398,8 @@ impl Files {
+         self.clocks.flush()?;
+         self.cpu_stages.flush()?;
+         self.gpu_stages.flush()?;
+-        self.memory_pools.flush()
++        self.memory_pools.flush()?;
++        self.transfers.flush()
+     }
+ }
+ 
+@@ -524,6 +530,7 @@ fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::
+                 for ticks in s.breakdown.ticks { write!(files.gpu_stages, ",{ticks}")?; }
+                 writeln!(files.gpu_stages)?;
+             }
++            Ok(Event::Transfer(batch)) => batch.write(&mut files.transfers)?,
+             Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+             Err(mpsc::RecvTimeoutError::Timeout) => {}
+         }
+@@ -688,6 +695,7 @@ mod tests {
+             "cpu-stages.csv",
+             "gpu-stages.csv",
+             "memory-pools.csv",
++            "transfers.csv",
+             "capture.json",
+         ] {
+             fs::remove_file(root.join(name)).unwrap();
+diff --git a/crates/larp-gpu/src/nativeperf/stages.rs b/crates/larp-gpu/src/nativeperf/stages.rs
+index 6902239..4c9e05d 100644
+--- a/crates/larp-gpu/src/nativeperf/stages.rs
++++ b/crates/larp-gpu/src/nativeperf/stages.rs
+@@ -7,7 +7,7 @@ use std::cell::RefCell;
+ use std::io::{self, Write};
+ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+ 
+-pub(crate) const CPU_NAMES: [&str; 29] = [
++pub(crate) const CPU_NAMES: [&str; 33] = [
+     "Lock",
+     "Plan",
+     "Blocked",
+@@ -37,8 +37,24 @@ pub(crate) const CPU_NAMES: [&str; 29] = [
+     "WaitLandings",
+     "WaitLock",
+     "HostCall",
++    "HeapDrain",
++    "OwnedDrain",
++    "CopyPlan",
++    "CopyAllocator",
+ ];
+ pub(crate) const CPU_PLACES: usize = 26;
++pub(crate) const CPU_BASE: usize = CPU_PLACES + 3;
++
++#[derive(Clone, Copy)]
++#[repr(usize)]
++pub(crate) enum Detail {
++    HeapDrain = CPU_BASE,
++    OwnedDrain,
++    CopyPlan,
++    CopyAllocator,
++}
++
++const _: () = assert!(Detail::CopyAllocator as usize + 1 == CPU_NAMES.len());
+ 
+ struct Counter {
+     ticks: AtomicU64,
+@@ -91,6 +107,10 @@ pub(crate) struct CpuScope {
+ }
+ 
+ impl CpuScope {
++    pub(crate) fn detail(stage: Detail) -> Self {
++        Self::begin(stage as usize)
++    }
++
+     pub(crate) fn begin(stage: usize) -> Self {
+         let enabled = super::gpu();
+         let outer = if enabled { switch(Some(stage)) } else { None };
+diff --git a/crates/larp-gpu/src/nativeperf/transfers.rs b/crates/larp-gpu/src/nativeperf/transfers.rs
+new file mode 100644
+index 0000000..dcfeb75
+--- /dev/null
++++ b/crates/larp-gpu/src/nativeperf/transfers.rs
+@@ -0,0 +1,147 @@
++//! Upload preparation observations, not GPU bandwidth or residency estimates.
++//! Input bytes may overlap. Output bytes are what the existing last-write-wins
++//! planner actually records. The submission's own lifetime rules are unchanged.
++
++use std::io::{self, Write};
++
++pub(crate) const CLASS_NAMES: [&str; 4] = ["fed_heap", "buffer_object", "taken_buffer", "geometry"];
++pub(crate) const COUNTS: usize = 2 * CLASS_NAMES.len();
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Route {
++    CopyQueue,
++    GraphicsScatter,
++}
++
++impl Route {
++    fn name(self) -> &'static str {
++        match self {
++            Self::CopyQueue => "copy_queue",
++            Self::GraphicsScatter => "graphics_scatter",
++        }
++    }
++}
++
++#[derive(Clone, Copy, Default)]
++pub(crate) struct Totals(pub [u64; COUNTS]);
++
++impl Totals {
++    fn input(copies: impl IntoIterator<Item = (usize, u64)>) -> Self {
++        let mut totals = Self::default();
++        for (class, bytes) in copies {
++            totals.0[2 * class] += 1;
++            totals.0[2 * class + 1] += bytes;
++        }
++        totals
++    }
++}
++
++#[derive(Clone, Copy)]
++pub(crate) struct Batch {
++    submission: u64,
++    route: Route,
++    begin_qpc: u64,
++    end_qpc: u64,
++    input: Totals,
++    output: Totals,
++}
++
++impl Batch {
++    /// The iterator is consumed only in an explicitly requested profiling run.
++    /// Ordinary rendering performs no per-copy accounting walk for this export.
++    pub(crate) fn begin(
++        submission: u64,
++        route: Route,
++        copies: impl IntoIterator<Item = (usize, u64)>,
++    ) -> Option<Self> {
++        if !super::gpu() {
++            return None;
++        }
++        Some(Self {
++            submission,
++            route,
++            begin_qpc: super::qpc(),
++            end_qpc: 0,
++            input: Totals::input(copies),
++            output: Totals::default(),
++        })
++    }
++
++    /// Called after successful recording and host submission. Reuses the copy
++    /// path's existing counters, including coalescing and overwritten ranges.
++    pub(crate) fn sent(mut self, counts: [u64; COUNTS]) {
++        self.end_qpc = super::qpc();
++        self.output = Totals(counts);
++        super::emit(super::Event::Transfer(self));
++    }
++
++    pub(super) fn header(output: &mut impl Write) -> io::Result<()> {
++        write!(output, "submission,route,begin_qpc,end_qpc")?;
++        for direction in ["input", "output"] {
++            for class in CLASS_NAMES {
++                write!(
++                    output,
++                    ",{direction}_{class}_copies,{direction}_{class}_bytes"
++                )?;
++            }
++        }
++        writeln!(output)
++    }
++
++    pub(super) fn write(&self, output: &mut impl Write) -> io::Result<()> {
++        write!(
++            output,
++            "{},{},{},{}",
++            self.submission,
++            self.route.name(),
++            self.begin_qpc,
++            self.end_qpc
++        )?;
++        for value in self.input.0.into_iter().chain(self.output.0) {
++            write!(output, ",{value}")?;
++        }
++        writeln!(output)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn overlapping_input_is_not_reported_as_bytes_sent_to_the_gpu() {
++        // Two 64-byte writes to the same range: only the later one survives.
++        let input = Totals::input([(0, 64), (0, 64), (3, 32)]);
++        assert_eq!(input.0, [2, 128, 0, 0, 0, 0, 1, 32]);
++        let batch = Batch {
++            submission: 17,
++            route: Route::CopyQueue,
++            begin_qpc: 100,
++            end_qpc: 150,
++            input,
++            output: Totals([1, 64, 0, 0, 0, 0, 1, 32]),
++        };
++        let mut csv = Vec::new();
++        Batch::header(&mut csv).unwrap();
++        batch.write(&mut csv).unwrap();
++        let text = String::from_utf8(csv).unwrap();
++        let mut lines = text.lines();
++        let header: Vec<_> = lines.next().unwrap().split(',').collect();
++        let values: Vec<_> = lines.next().unwrap().split(',').collect();
++        assert_eq!(header.len(), values.len());
++        let field = |name| values[header.iter().position(|&column| column == name).unwrap()];
++        assert_eq!(field("route"), "copy_queue");
++        assert_eq!(field("input_fed_heap_bytes"), "128");
++        assert_eq!(field("output_fed_heap_bytes"), "64");
++        assert_eq!(field("output_geometry_bytes"), "32");
++    }
++
++    #[test]
++    fn disabled_profiling_never_walks_upload_inputs() {
++        // ACTIVE is false in unit tests. Consuming this iterator would panic.
++        let copies = std::iter::from_fn(|| -> Option<(usize, u64)> {
++            panic!("a normal game frame must not enumerate upload telemetry")
++        });
++        assert!(Batch::begin(1, Route::GraphicsScatter, copies).is_none());
++    }
++}
+diff --git a/crates/larp-gpu/src/submitzones.rs b/crates/larp-gpu/src/submitzones.rs
+index 4f874b3..591d05a 100644
+--- a/crates/larp-gpu/src/submitzones.rs
++++ b/crates/larp-gpu/src/submitzones.rs
+@@ -211,4 +211,4 @@ pub(crate) fn host<R>(f: impl FnOnce() -> R) -> R {
+ }
+ 
+ const _: () = assert!(Place::FrameWait as usize + 1 == crate::nativeperf::stages::CPU_PLACES);
+-const _: () = assert!(crate::nativeperf::stages::CPU_PLACES + Kind::Host as usize + 1 == crate::nativeperf::stages::CPU_NAMES.len());
++const _: () = assert!(crate::nativeperf::stages::CPU_PLACES + Kind::Host as usize + 1 == crate::nativeperf::stages::CPU_BASE);
+-- 
+2.42.0.windows.2
+

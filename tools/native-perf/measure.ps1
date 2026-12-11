@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory=$true)][string]$RouteId,
     [Parameter(Mandatory=$true)][ValidateSet('interior','urban','driving','exterior-rt','long-session')][string]$Scenario,
     [Parameter(Mandatory=$true)][string]$Output,
+    [string]$LaunchRecord,
     [ValidateSet('operator-route','fixed-camera')][string]$InputPolicy='operator-route',
     [ValidateRange(0,300)][int]$WarmupSeconds=15,
     [ValidateRange(1,7200)][int]$MeasureSeconds=120
@@ -22,6 +23,15 @@ $outputPath=[IO.Path]::GetFullPath($Output)
 if(Test-Path -LiteralPath $outputPath){throw 'Measurement directory already exists; previous evidence is retained'}
 $settingsPath=(Resolve-Path -LiteralPath $Settings).Path
 $savePath=(Resolve-Path -LiteralPath $Save).Path
+$launch=$null
+if($LaunchRecord){
+    $launch=Get-Content -Raw -LiteralPath $LaunchRecord | ConvertFrom-Json
+    if($launch.pid -ne $GameProcess -or $launch.runtime -ne $exe -or
+       $launch.runtime_sha256 -ne (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -or
+       $launch.settings_path -ne $settingsPath -or $launch.runtime_environment_sha256 -notmatch '^[a-f0-9]{64}$'){
+        throw 'Launch record does not identify this runtime, settings and child environment'
+    }
+}
 $text=[IO.File]::ReadAllText($settingsPath)
 if(-not [regex]::IsMatch($text,'(?im)^\s*frame_generation\s*=\s*off\s*(?:[;#].*)?$')){
     throw 'This workload must explicitly record Frame Generation Off; settings were not changed'
@@ -64,6 +74,8 @@ $record=[ordered]@{
     gameplay_observed=$false; visual_correctness_observed=$false
     observation_note='The operator must record actual gameplay and visual inspection separately; capture alone cannot certify them.'
     caller_environment=$inherited
+    launch_record_sha256=if($LaunchRecord){(Get-FileHash -LiteralPath $LaunchRecord).Hash.ToLowerInvariant()}else{$null}
+    runtime_environment_sha256=if($launch){$launch.runtime_environment_sha256}else{$null}
 }
 $record | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$outputPath\workload.json" -Encoding utf8
 $csv=Join-Path $outputPath 'presentmon.csv'

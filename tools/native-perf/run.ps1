@@ -53,6 +53,20 @@ foreach($entry in $previewRecord.environment){$info.EnvironmentVariables[$entry[
 # cache, renderer, quality, pacing and other environment entries remain intact.
 $info.EnvironmentVariables['LARP_DATA_DIR']=$data
 $info.EnvironmentVariables['LARP_MNK_BINDINGS']=Join-Path $data 'bindings.ini'
+# Bind measurements to the actual child's runtime switches, including inherited
+# entries absent from the launch preview. Only paths this script isolates are
+# normalized when comparing runs; every rendering/scheduling switch stays exact.
+$runtimeEnvironment=@($info.EnvironmentVariables.Keys | Where-Object {$_ -match '^(LARP_|VKD3D_|ARGENLARP_)'} | Sort-Object | ForEach-Object {
+    $name=$_.ToUpperInvariant()
+    $value=$info.EnvironmentVariables[$_]
+    if($name -eq 'LARP_DATA_DIR'){$value='<isolated-data>'}
+    if($name -eq 'LARP_MNK_BINDINGS'){$value='<isolated-bindings>'}
+    [ordered]@{name=$name;value=$value}
+})
+$environmentBytes=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $runtimeEnvironment -Depth 4 -Compress))
+$environmentHasher=[Security.Cryptography.SHA256]::Create()
+try{$environmentHash=([BitConverter]::ToString($environmentHasher.ComputeHash($environmentBytes))).Replace('-','').ToLowerInvariant()}
+finally{$environmentHasher.Dispose()}
 $process=New-Object Diagnostics.Process
 $process.StartInfo=$info
 $started=[DateTimeOffset]::UtcNow.ToString('o')
@@ -65,6 +79,8 @@ $record=[ordered]@{
     argv=$arguments;preview_sha256=(Get-FileHash -LiteralPath $Preview).Hash.ToLowerInvariant()
     settings_path=(Join-Path $data $SettingsRelativePath)
     settings_sha256_before=(Get-FileHash -LiteralPath (Join-Path $data $SettingsRelativePath)).Hash.ToLowerInvariant()
+    runtime_environment_sha256=$environmentHash
+    runtime_environment_identity=$runtimeEnvironment
     engine_capture=[bool]$EngineCapture;gpu_timestamps=[bool]$GpuTimestamps
     launch_mode='verified production launcher preview replay; independent launcher certification is required'
     started_utc=$started
