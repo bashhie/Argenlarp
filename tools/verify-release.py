@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -128,6 +129,7 @@ def verify(archive: Path, extraction: Path, source: bool, expected_binaries: dic
             require(hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest() == manifest["sourceSnapshotSha256"], "source snapshot identity mismatch")
             exclude = {"SOURCE-MANIFEST.json"}
             required = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "launcher/package.json", "launcher/pnpm-lock.yaml", "launcher/src/main.ts", "launcher/src/fonts/archivo-latin.woff2", "launcher/src-tauri/Cargo.toml", "launcher/src-tauri/Cargo.lock", "launcher/src-tauri/src/main.rs", "launcher/tests/vodka-native.mjs", "tools/package-release.py", "tools/vodka-native.py", "tools/verify-release.py", "tools/prepare-vodka-f10.py", "tools/build-argenlarp-runtime.ps1", "tools/build-vodka-launcher.ps1", "argenlarp-integration/f10-integration/argenlarp-runtime.patch", "argenlarp-integration/f10-integration/port-provenance.json", "upstream/vodka/LICENSE", "upstream/vodka/ARGENLARP-UPSTREAM-PROVENANCE.txt"}
+            required.update({"BUILD_FROM_SOURCE.md", "RELEASE_NOTES.md", "argenlarp-integration/f10-integration/appearance.rs", "argenlarp-integration/f10-integration/bridge.rs"})
         else:
             manifest = json.loads(opened.read(root + "/runtime/runtime-manifest.json"))
             require(manifest["integration_version"] == VERSION and manifest["runtime_commit"] == UPSTREAM, "release identity mismatch")
@@ -169,6 +171,34 @@ def verify(archive: Path, extraction: Path, source: bool, expected_binaries: dic
             metadata = json.loads(result.stdout)
             require(bool(metadata["packages"]), "extracted metadata has no packages")
             checks.append({"command": command, "exitCode": result.returncode, "packages": len(metadata["packages"])})
+        # Reproduce the runtime from the archived source itself. An explicit
+        # repository boundary is essential: git apply can silently skip all
+        # paths when a snapshot inherits an unrelated parent repository.
+        replay = extraction / "derived source verification"
+        shutil.copytree(extracted / "upstream/vodka", replay)
+        commands = [
+            ["git", "init", "--quiet", str(replay)],
+            ["git", "-C", str(replay), "apply", "--check", str(extracted / "argenlarp-integration/f10-integration/argenlarp-runtime.patch")],
+            ["git", "-C", str(replay), "apply", str(extracted / "argenlarp-integration/f10-integration/argenlarp-runtime.patch")],
+        ]
+        for command in commands:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+            require(result.returncode == 0, f"archived runtime patch failed: {result.stderr}")
+        port = json.loads((extracted / "argenlarp-integration/f10-integration/port-provenance.json").read_text(encoding="utf-8"))
+        for name, expected in port["source_files"].items():
+            require(hashlib.sha256((replay / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest() == expected, f"archived integration source mismatch: {name}")
+        unchanged = 0
+        reference = extracted / "upstream/vodka"
+        for file in reference.rglob("*"):
+            if file.is_file() and file.relative_to(reference).as_posix() not in port["source_files"]:
+                require(file.read_bytes() == (replay / file.relative_to(reference)).read_bytes(), "patch modified an unauthorized archived source")
+                unchanged += 1
+        result = subprocess.run(["cargo", "metadata", "--manifest-path", str(replay / "Cargo.toml"), "--no-deps", "--locked", "--offline", "--format-version", "1"], capture_output=True, text=True, timeout=60)
+        require(result.returncode == 0, f"derived archive metadata failed: {result.stderr}")
+        metadata = json.loads(result.stdout)
+        bins = [target["name"] for package in metadata["packages"] if package["name"] == "larp" for target in package["targets"] if "bin" in target["kind"]]
+        require(bins == ["argenlarp"], "archived derived runtime has the wrong binary target")
+        checks.append({"runtimePatchApplied": True, "integrationSourceFilesMatched": len(port["source_files"]), "unchangedReferenceFilesMatched": unchanged, "runtimeBinaryTargets": bins, "fullBuildRepeated": False})
     else:
         imports = {}
         for name in inventory:

@@ -22,6 +22,7 @@ $sourceRoot = (Get-Location).Path
 $buildRoot = 'C:/ArgenLARP-build-from-source'
 New-Item -ItemType Directory $buildRoot -ErrorAction Stop
 Copy-Item upstream/vodka "$buildRoot/derived" -Recurse
+git -C "$buildRoot/derived" init --quiet
 git -C "$buildRoot/derived" apply --check "$sourceRoot/argenlarp-integration/f10-integration/argenlarp-runtime.patch"
 git -C "$buildRoot/derived" apply "$sourceRoot/argenlarp-integration/f10-integration/argenlarp-runtime.patch"
 $port = Get-Content argenlarp-integration/f10-integration/port-provenance.json -Raw | ConvertFrom-Json
@@ -44,6 +45,9 @@ This produces the real `argenlarp.exe` and compiles the replacement shaders
 under `derived/target/shader-replace`. It never builds the historical root
 runtime as the product. A new build ID and platform tooling can change the
 executable hash; binary bit-for-bit reproducibility is not claimed.
+Initializing the separate derived repository prevents Git from inheriting an
+unrelated parent repository and silently skipping patch paths. No commit or
+Git history is needed for this snapshot build.
 
 To compile the launcher against the **delivered** runtime manifest, extract
 the accompanying release archive and set `runtimeRoot` to its `runtime`
