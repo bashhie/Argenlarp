@@ -14,7 +14,7 @@ SPEC.loader.exec_module(tool)
 
 class RenderOutputTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="C:/Users/Nico/AppData/Local/Temp/opencode")
+        self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.output = self.root / "comparison"
 

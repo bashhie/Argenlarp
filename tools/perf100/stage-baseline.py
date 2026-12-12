@@ -33,12 +33,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--resume", action="store_true", help="verify identical partial inputs and continue without replacement")
+    parser.add_argument("--baseline-runtime", required=True, type=Path, help="Previously verified runtime directory")
+    parser.add_argument("--cache-seed", required=True, type=Path, help="Read-only existing cache seed")
+    parser.add_argument("--data-template", required=True, type=Path, help="Disposable approved settings/save template")
+    parser.add_argument("--baseline-preview", required=True, type=Path, help="Existing matching launcher preview JSON")
     args = parser.parse_args()
     root = args.output.resolve()
-    old = Path("D:/ArgenLARP-builds/runtime-extreme-20261211/final-integration")
-    executable = old / "packaging/extraction with spaces/ArgenLARP/runtime"
-    source_cache = Path("D:/ArgenLARP-builds/native-perf-20261211/baseline-cache")
-    source_data = Path("D:/ArgenLARP-builds/native-perf-20261211/approved-data-template")
+    executable = args.baseline_runtime.resolve()
+    source_cache = args.cache_seed.resolve()
+    source_data = args.data_template.resolve()
     if sha(executable / "argenlarp.exe") != "fed42724945ca940f37fda22c734bb3d2c3ecdcdf91f785797d5258250e72bff":
         raise ValueError("Baseline binary differs from verified 40c02bb")
     if root.exists() and not args.resume:
@@ -46,7 +49,7 @@ if __name__ == "__main__":
     root.mkdir(parents=True, exist_ok=True)
     runtime = copy_or_verify(executable, root / "baseline-runtime", args.resume)
     data = copy_or_verify(source_data, root / "data-template", args.resume)
-    preview = json.loads((old / "interactive-session-01/play-preview-1797041462852.json").read_text(encoding="utf-8-sig"))
+    preview = json.loads(args.baseline_preview.resolve().read_text(encoding="utf-8-sig"))
     environment = dict(preview["environment"])
     environment["LARP_CACHE_DIR"] = str(root / "baseline-cache")
     environment["LARP_SHADER_REPLACE"] = str(root / "baseline-runtime/shader-replace")

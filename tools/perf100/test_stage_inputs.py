@@ -12,7 +12,7 @@ SPEC.loader.exec_module(stage)
 
 class SeedVerificationTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="C:/Users/Nico/AppData/Local/Temp/opencode")
+        self.temp = tempfile.TemporaryDirectory()
         self.seed, self.arm = [Path(self.temp.name) / name for name in ["seed", "arm"]]
         for folder in [self.seed, self.arm]:
             folder.mkdir()

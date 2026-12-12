@@ -12,7 +12,7 @@ SPEC.loader.exec_module(build)
 
 class IdentityTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="C:/Users/Nico/AppData/Local/Temp/opencode")
+        self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.integration = self.root / "argenlarp-integration/f10-integration"
         self.integration.mkdir(parents=True)

@@ -11,7 +11,7 @@ SPEC.loader.exec_module(clone_tool)
 
 class DataArmTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="C:/Users/Nico/AppData/Local/Temp/opencode")
+        self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.source = self.root / "template"
         (self.source / "nested").mkdir(parents=True)

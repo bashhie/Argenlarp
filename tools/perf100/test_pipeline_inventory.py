@@ -11,7 +11,7 @@ SPEC.loader.exec_module(tool)
 
 class InventoryTests(unittest.TestCase):
     def parse(self, body):
-        with tempfile.TemporaryDirectory(dir="C:/Users/Nico/AppData/Local/Temp/opencode") as directory:
+        with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "history.bin"
             raw = b"VICPSOS1" + struct.pack("<I", len(body)) + body
             path.write_bytes(raw)

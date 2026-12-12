@@ -14,9 +14,7 @@ SPEC.loader.exec_module(stage)
 
 class CopyOrVerifyTests(unittest.TestCase):
     def setUp(self):
-        root = Path("C:/Users/Nico/AppData/Local/Temp/opencode/perf100-tests")
-        root.mkdir(parents=True, exist_ok=True)
-        self.temp = tempfile.TemporaryDirectory(dir=root)
+        self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.source = self.root / "seed"
         self.destination = self.root / "copy"
