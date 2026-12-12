@@ -425,7 +425,8 @@ pub struct Snapshot {
 pub fn snapshot(path: &Path) -> Result<Snapshot> {
     let text = read_optional(path)?;
     let warnings = text.trim_start_matches('\u{feff}').lines().filter_map(entry).filter_map(|(key,value)| {
-        if value.eq_ignore_ascii_case(DEFAULT) || key == "pipeline_cache_dir" { return None; }
+        if value.eq_ignore_ascii_case(DEFAULT) || key == "pipeline_cache_dir"
+            || SETTINGS.iter().any(|def| def.key == key && def.ini_only()) { return None; }
         match SETTINGS.iter().find(|d| supported(d) && d.key == key) {
             Some(def) => parse_value(def, value).is_none().then(|| format!("{key}: unsupported stored value '{value}' is preserved and must be reviewed.")),
             None => Some(format!("{key}={value}: unsupported by the selected VODKA settings schema; preserved for recovery.")),
@@ -463,6 +464,18 @@ pub fn save_checked(path: &Path, changes: &Values, revision: &str) -> Result<Sna
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_warp_settings_survive_graphics_edits_and_do_not_block_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(dir.path());
+        let manual = "[layer]\nframe_warp = on ; manual opt-in\nframe_warp_with_fg = off\n[picture]\nframe_rate = 40\n";
+        fs::write(&file, manual).unwrap();
+        assert!(snapshot(&file).unwrap().warnings.is_empty());
+        assert!(definitions().iter().all(|d| !d.key.starts_with("frame_warp")));
+        save(&file, &Values::from([("frame_rate".into(), "60".into())])).unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("frame_warp = on ; manual opt-in\nframe_warp_with_fg = off"));
+        assert!(save(&file, &Values::from([("frame_warp".into(), "off".into())])).is_err());
+    }
     #[test]
     fn resolution_stays_outside_native_ini_and_stale_sidecar_writes_are_refused() {
         let dir = tempfile::tempdir().unwrap();

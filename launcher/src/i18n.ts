@@ -51,7 +51,9 @@ const originals = new WeakMap<Text, string>()
 
 /** Translate static control labels without changing values, paths or runtime output. */
 export function translateTree(root: ParentNode): void {
-  for (const element of root.querySelectorAll('nav button span, label, h1, h2, h3, button[data-action], option')) {
+  for (const element of root.querySelectorAll(
+    'nav button span, label, h1, h2, h3, button[data-action], option',
+  )) {
     if (element.closest('pre, code, textarea, #log-output, [data-no-translate]')) continue
     for (const child of element.childNodes) {
       if (child.nodeType !== Node.TEXT_NODE) continue

@@ -1,5 +1,17 @@
 export type Values = Record<string, string>
-export type Language = 'en' | 'zh-CN' | 'zh-TW' | 'es' | 'pt-BR' | 'fr' | 'de' | 'ru' | 'it' | 'pl' | 'tr' | 'ko'
+export type Language =
+  | 'en'
+  | 'zh-CN'
+  | 'zh-TW'
+  | 'es'
+  | 'pt-BR'
+  | 'fr'
+  | 'de'
+  | 'ru'
+  | 'it'
+  | 'pl'
+  | 'tr'
+  | 'ko'
 export type Page =
   | 'Dashboard'
   | 'Play'

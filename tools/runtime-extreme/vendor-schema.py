@@ -12,6 +12,7 @@ def vendor(runtime):
     upstream = "88d765f726927340520885a15d95ec960cc3e2ce"
     mappings = {
         "crates/larp-game/src/settings.rs": "argenlarp-integration/runtime-extreme/settings.rs",
+        "crates/larp-hle/src/runtime.rs": "argenlarp-integration/runtime-extreme/runtime.rs",
         "launcher/src/locales/extra.ts": "launcher/src/locales/extra.ts",
         "launcher/src/locales/zh-CN.ts": "launcher/src/locales/zh-CN.ts",
         "launcher/src/i18n.ts": "launcher/src/i18n.ts",

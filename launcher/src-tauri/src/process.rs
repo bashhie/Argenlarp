@@ -17,7 +17,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -530,6 +530,7 @@ impl Runner {
         let runner = self.clone();
         let base = base.to_owned();
         thread::spawn(move || {
+            let mut minimized_by_runner = false;
             let (send, recv) = mpsc::sync_channel(512);
             let errors = send.clone();
             thread::spawn(move || read_lines(stdout, "stdout", send));
@@ -574,6 +575,13 @@ impl Runner {
                             stage_at = Instant::now();
                             timeout_reported = false;
                             presentation_seen |= phase == "PRESENTATION_INITIALIZED";
+                            if phase == "PRESENTATION_INITIALIZED"
+                                && config.launch.auto_minimize && !minimized_by_runner
+                                && let Some(window) = app.get_webview_window("main")
+                                && !window.is_minimized().unwrap_or(true)
+                            {
+                                minimized_by_runner = window.minimize().is_ok();
+                            }
                             a.status
                                 .milestones_ms
                                 .entry(phase.into())
@@ -675,6 +683,9 @@ impl Runner {
                     // settled, while still owning the runtime lease.
                     a.child = None;
                     a.stop_at = None;
+                    if minimized_by_runner && let Some(window) = app.get_webview_window("main") {
+                        let _ = window.unminimize();
+                    }
                     drop(lease);
                     let _ = app.emit("process-log", &[completion]);
                     let _ = app.emit("process-status", &a.status);

@@ -382,7 +382,7 @@ impl Config {
         let needs_migration_backup = fs::read(&existing)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|value| value.get("integration").is_none());
+            .is_some_and(|value| value.get("integration") != Some(&serde_json::to_value(crate::vodka::Integration::default()).unwrap()));
         if existing.is_file() && (needs_migration_backup || Self::load(base).is_err()) {
             // Saving after a corrupt/unsupported configuration must leave the
             // original bytes recoverable, including saves from quick controls.
@@ -614,6 +614,12 @@ fn migrate_legacy(value: &mut serde_json::Value) {
     let Some(root) = value.as_object_mut() else {
         return;
     };
+    if root.get("integration").is_some_and(|value| value == &serde_json::json!({
+        "configuration_schema": 1, "runtime_provider": "vodka", "runtime_version": "0.5.4",
+        "runtime_commit": "901ec6ca149c3440dbd732abfc98f64d00438ffe"
+    })) {
+        root.insert("integration".into(), serde_json::to_value(crate::vodka::Integration::default()).unwrap());
+    }
     let mut inherited = root
         .get("compatibility")
         .and_then(|v| v.as_object())
@@ -930,6 +936,30 @@ mod tests {
         c.launch.card_budget = Some(0);
         assert!(c.save(dir.path()).is_err());
         assert_eq!(Config::load(dir.path()).unwrap().launch.card_budget, None);
+    }
+    #[test]
+    fn previous_pinned_integration_migrates_without_losing_profiles_paths_or_original_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = serde_json::to_value(Config::default()).unwrap();
+        old["integration"] = serde_json::json!({"configuration_schema":1,"runtime_provider":"vodka",
+            "runtime_version":"0.5.4","runtime_commit":"901ec6ca149c3440dbd732abfc98f64d00438ffe"});
+        old["paths"]["dataDir"] = "C:/retained/data".into();
+        old["launch"]["profile"] = "series-s-kbm".into();
+        old["future"] = serde_json::json!({"keep":true});
+        let original = serde_json::to_vec(&old).unwrap();
+        fs::write(dir.path().join(CONFIG_FILE), &original).unwrap();
+        let config = Config::load(dir.path()).unwrap();
+        assert_eq!(fs::read(dir.path().join(CONFIG_FILE)).unwrap(), original);
+        assert_eq!(config.paths.data_dir, Path::new("C:/retained/data"));
+        assert_eq!(config.launch.profile, "series-s-kbm");
+        assert_eq!(config.extra["future"]["keep"], true);
+        config.save(dir.path()).unwrap();
+        let backup = fs::read_dir(dir.path()).unwrap().flatten().find(|p| p.file_name().to_string_lossy().starts_with("launcher-config-recovery-")).unwrap();
+        assert_eq!(fs::read(backup.path()).unwrap(), original);
+        let mut bad = old;
+        bad["integration"]["runtime_commit"] = "unknown".into();
+        fs::write(dir.path().join(CONFIG_FILE), serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(Config::load(dir.path()).is_err());
     }
     #[test]
     fn preferences_migrate_and_shortcut_conflicts_are_rejected() {

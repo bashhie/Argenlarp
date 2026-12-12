@@ -22,6 +22,11 @@
       "source": "launcher/src/i18n.ts",
       "destination": "launcher/src/i18n.ts",
       "sha256": "97cf26f03fb63ff939aa6a9037a74d80d8dc9fb3ac0a9052436b334de54aa37f"
+    },
+    {
+      "source": "crates/larp-hle/src/runtime.rs",
+      "destination": "argenlarp-integration/runtime-extreme/runtime.rs",
+      "sha256": "d608582b1f1e990dd3b13ff58f2f62a693737dac6087931bde81aedb2353fe19"
     }
   ]
 }

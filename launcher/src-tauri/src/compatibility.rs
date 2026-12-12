@@ -13,7 +13,7 @@ use std::{
 // fallback to zero. This module has no dependency on the renderer or the menu.
 #[allow(dead_code)]
 #[rustfmt::skip]
-#[path = "../../../upstream/vodka/crates/larp-hle/src/runtime.rs"]
+#[path = "../../../argenlarp-integration/runtime-extreme/runtime.rs"]
 mod runtime;
 
 pub fn settings_path(config: &Config) -> Result<PathBuf> {
@@ -476,6 +476,9 @@ mod tests {
         c.launch.fg_backend = "ngx".into();
         c.launch.dlss_preset = "J".into();
         c.launch.skip_intro = true;
+        c.launch.hide_pipeline_banner = true;
+        c.launch.game_language = "es-MX".into();
+        c.launch.kept_mips_mb = Some(0);
         c.launch.dred = true;
         c.launch.no_mods = true;
         c.launch.stream_budget = Some(2000);
@@ -488,6 +491,9 @@ mod tests {
             ("LARP_PERF_OVERLAY", "0"),
             ("LARP_DLSS_PRESET", "J"),
             ("LARP_SKIP_INTRO", "1"),
+            ("LARP_HIDE_PIPELINE_BANNER", "1"),
+            ("LARP_GAME_LANGUAGE", "es-MX"),
+            ("LARP_KEPT_MIPS_MB", "0"),
             ("LARP_D3D12_DRED", "1"),
             ("LARP_NO_MODS", "1"),
         ] {
