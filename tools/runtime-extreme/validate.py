@@ -41,4 +41,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     raise SystemExit(run(args.source, args.output, command,
-                         json.loads(args.environment.read_text()) if args.environment else None))
+                         json.loads(args.environment.read_text(encoding='utf-8-sig')) if args.environment else None))
