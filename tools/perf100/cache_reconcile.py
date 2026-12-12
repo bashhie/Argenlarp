@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import sqlite3
 import threading
 import time
 import uuid
@@ -219,14 +218,8 @@ def reconcile(seed, arm, evidence, *, repair=False, preserve_incomplete=False,
             for relative, in connection.execute("SELECT path FROM entries WHERE inventory='source-before' AND kind='directory' ORDER BY path"):
                 (arm / relative).mkdir(parents=True, exist_ok=True)
         if resume_from:
-            # Read a prior disk-backed journal one row at a time, never its full manifest.
-            previous = sqlite3.connect(f"file:{Path(resume_from).resolve().as_posix()}?mode=ro", uri=True)
-            with previous:
-                for values in previous.execute("SELECT * FROM verified"):
-                    if connection.execute("SELECT 1 FROM entries WHERE inventory='source-before' AND path=? AND kind='file'", (values[0],)).fetchone():
-                        connection.execute("INSERT INTO verified VALUES (?,?,?,?,?)", values)
-            previous.close()
-            connection.commit()
+            from cache_resume import import_verified
+            summary["resumed_identities"] = import_verified(connection, Path(resume_from), seed)
         counts = dict(verified=0, copied=0, preserved_incomplete=0, failed=0)
         cancellation = threading.Event()
         previous_handlers = {}
