@@ -58,6 +58,38 @@ class CacheReconciliationTests(unittest.TestCase):
         self.assertTrue(all(row["source_hash"] for row in rows.values()))
         self.assertFalse((self.arm / "missing").exists())
 
+    def test_source_hash_reuse_is_independent_of_destination_identity(self):
+        (self.seed / "file").write_bytes(b"aaaa")
+        self.run_copy(repair=True)
+        (self.arm / "file").write_bytes(b"bbbb")
+        with patch.object(tool, "hash_stable", wraps=tool.hash_stable) as digest:
+            result = self.run_copy("second", resume_from=self.root / "evidence/inventory.sqlite3")
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertFalse(any(call.args[0] == self.seed / "file" for call in digest.call_args_list))
+        self.assertTrue(any(call.args[0] == self.arm / "file" for call in digest.call_args_list))
+
+    def test_published_digest_is_verified_before_reporting_success(self):
+        (self.seed / "file").write_bytes(b"source")
+        original = tool.hash_stable
+        def corrupt_published_hash(path, expected=None):
+            result = original(path, expected)
+            return ("0" * 64, result[1]) if path == self.arm / "file" else result
+        with patch.object(tool, "hash_stable", side_effect=corrupt_published_hash):
+            result = self.run_copy(repair=True)
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertEqual(result["verified"], 0)
+
+    def test_primary_copy_wrapper_uses_complete_reconciliation_without_exclusions(self):
+        import subprocess
+        source = Path(__file__).with_name("clone-cache-arm.ps1")
+        completed = subprocess.run(["powershell.exe", "-NoProfile", "-File", str(source),
+            "-Seed", str(self.seed), "-Destination", str(self.root / "new-arm"),
+            "-EvidenceDirectory", str(self.root / "copy-evidence")], capture_output=True, text=True)
+        # Empty seeds must be refused by the same real wrapper used for cloning.
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertTrue((self.root / "copy-evidence/copy.log").is_file())
+        self.assertFalse((self.root / "copy-evidence/copy-result.json").exists())
+
     def test_reuse_is_bound_to_exact_source_and_destination_identity(self):
         (self.seed / "file").write_bytes(b"aaaa")
         self.run_copy(repair=True)

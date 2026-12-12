@@ -90,7 +90,10 @@ def atomic_copy(source, destination, expected, expected_hash, retained, staging,
         else:
             os.link(temporary, destination)
             temporary.unlink()
-        return hash_stable(destination)[1]
+        published_hash, published_metadata = hash_stable(destination)
+        if published_hash != expected_hash:
+            raise CacheFailure("HASH_MISMATCH", f"Published bytes changed: {destination}")
+        return published_metadata
     except BaseException:
         # An interrupted partial remains evidence and cannot be mistaken for a
         # cache entry. The next inventory rejects it until it is preserved.
@@ -119,7 +122,10 @@ def process_file(seed, arm, evidence, relative, source_meta, destination_meta,
                     row.update(source_hash=cached["sha256"], destination_hash=cached["sha256"],
                         classification="VERIFIED_IDENTICAL", copy_status="reused-verified", final_disposition="VERIFIED_IDENTICAL")
                     return row
-            expected, _ = hash_stable(source, source_meta)
+            if cached and cached["source_metadata"] == source_meta and metadata(source) == source_meta:
+                expected = cached["sha256"]
+            else:
+                expected, _ = hash_stable(source, source_meta)
             row["source_hash"] = expected
             if destination_meta is not None:
                 actual, observed = hash_stable(destination, destination_meta)
