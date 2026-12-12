@@ -324,12 +324,7 @@ fn read_lines(stream: impl Read, source: &'static str, send: mpsc::SyncSender<Li
 }
 pub fn append_log(file: &mut File, base: &Path, lines: &[Line]) -> Result<()> {
     if file.metadata().is_ok_and(|m| m.len() > 8 * 1024 * 1024) {
-        file.flush()?;
-        fs::copy(
-            base.join("logs/launcher.log"),
-            base.join("logs/previous-launch.log"),
-        )?;
-        file.set_len(0)?;
+        crate::process_log::rotate(file, base)?;
     }
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

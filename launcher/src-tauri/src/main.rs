@@ -10,6 +10,7 @@ mod package_cache;
 mod packages;
 mod pcsetup;
 mod process;
+mod process_log;
 mod runtime_install;
 mod runtime_transaction;
 mod runtimes;
