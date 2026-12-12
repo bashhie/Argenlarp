@@ -34,6 +34,8 @@ def load_capture(metadata: Path) -> tuple[dict, Path, Image.Image]:
     with Image.open(image_path) as opened:
         if opened.format != "PNG" or opened.mode not in {"RGB", "RGBA"}:
             raise ValueError("Use lossless RGB/RGBA8 PNG captures with declared transfer function")
+        if opened.width * opened.height > 4096 * 4096:
+            raise ValueError("Capture exceeds the bounded 16-megapixel comparison limit")
         image = opened.copy()
     if list(image.size) != data["resolution"]:
         raise ValueError("Capture resolution differs from its metadata")
@@ -63,7 +65,7 @@ def compare(reference: Path, candidate: Path, output: Path, absolute: float, rms
         with Image.open(mask) as opened:
             if opened.format != "PNG" or opened.mode != "L" or opened.size != a.size:
                 raise ValueError("Mask must be an aligned lossless grayscale PNG")
-            included = list(opened.getdata())
+            included = opened.tobytes()
         if any(value not in {0, 255} for value in included):
             raise ValueError("Comparison mask must contain binary inclusion values")
     linear = [value / 255 for value in range(256)]
@@ -72,9 +74,12 @@ def compare(reference: Path, candidate: Path, output: Path, absolute: float, rms
     differences, squares, total = [], 0.0, 0.0
     compared, exceeded, exact = 0, 0, 0
     heat = bytearray(a.width * a.height)
-    for index, (pa, pb) in enumerate(zip(a.getdata(), b.getdata())):
+    left_pixels, right_pixels = a.load(), b.load()
+    for index in range(a.width * a.height):
         if included is not None and included[index] == 0:
             continue
+        xy = index % a.width, index // a.width
+        pa, pb = left_pixels[xy], right_pixels[xy]
         errors = [abs(linear[x] - linear[y]) for x, y in zip(pa[:3], pb[:3])]
         if a.mode == "RGBA":
             errors.append(abs(pa[3] - pb[3]) / 255)
