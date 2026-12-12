@@ -36,7 +36,7 @@ def summarize(milliseconds: list[float]) -> dict:
         "interval_count": len(ordered), "average_fps": 1000 / statistics.fmean(ordered),
         "median_fps": 1000 / statistics.median(ordered),
         "one_percent_low_fps": 1000 / tail(.01), "point_one_percent_low_fps": 1000 / tail(.001),
-        "frame_ms_p50": percentile(ordered, .5), "frame_ms_p95": percentile(ordered, .95),
+        "frame_ms_p50": percentile(ordered, .5), "frame_ms_p90": percentile(ordered, .9), "frame_ms_p95": percentile(ordered, .95),
         "frame_ms_p99": percentile(ordered, .99), "frame_ms_max": ordered[-1],
         "over_16_667_ms": sum(v > 1000 / 60 for v in ordered),
         "over_50_ms": sum(v > 50 for v in ordered),

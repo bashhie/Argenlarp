@@ -24,10 +24,20 @@ def run(index, milliseconds, image="a"):
     }
 
 
+def measured_run(index, milliseconds, image="a"):
+    result = run(index, milliseconds, image)
+    result["workload"]["measurement_identity"] = {
+        "machine": {"cpu": "synthetic CPU", "gpu": "synthetic GPU", "driver": "test driver", "os_build": "test build", "ram_bytes": 32 << 30},
+        "game_sha256": "4" * 64, "cache_seed_manifest_sha256": "5" * 64,
+        "cache_condition": "warm from identical seed", "scene_camera": [0, 0, 0, 0, 0, 0],
+        "simulation_state": "fixed synthetic state"}
+    return result
+
+
 class ComparisonTests(unittest.TestCase):
     def setUp(self):
-        self.before = [run(i, 30 + i) for i in range(1, 4)]
-        self.after = [run(i, 15 + (i - 4) * .1, "d") for i in range(4, 7)]
+        self.before = [measured_run(i, 30 + i) for i in range(1, 4)]
+        self.after = [measured_run(i, 15 + (i - 4) * .1, "d") for i in range(4, 7)]
 
     def test_all_repetitions_are_retained_and_no_cohort_claims_final_acceptance(self):
         result = compare(self.before, self.after)
@@ -36,7 +46,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertFalse(result["native_60_fps_final_acceptance"])
 
     def test_one_fast_run_cannot_hide_two_slow_candidate_runs(self):
-        after = [run(4, 14, "d"), run(5, 38, "d"), run(6, 35, "d")]
+        after = [measured_run(4, 14, "d"), measured_run(5, 38, "d"), measured_run(6, 35, "d")]
         result = compare(self.before, after)
         self.assertFalse(result["both_improve_beyond_observed_run_spread"])
         self.assertFalse(result["average_frame_time_observed_ranges_separate"])
@@ -84,6 +94,42 @@ class ComparisonTests(unittest.TestCase):
         after[0]["workload"]["runtime_sha256_after"] = "e" * 64
         with self.assertRaisesRegex(ValueError, "runtime identity"):
             compare(self.before, after)
+
+    def test_different_gpu_driver_os_and_cache_are_not_same_machine_gains(self):
+        for field, value in [("gpu", "different GPU"), ("driver", "new driver"), ("os_build", "different OS"),
+                ("cpu", "different CPU"), ("ram_bytes", 16 << 30)]:
+            after = deepcopy(self.after)
+            for report in after:
+                report["workload"]["measurement_identity"]["machine"][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "hardware"):
+                compare(self.before, after)
+        for field, value in [("game_sha256", "6" * 64), ("cache_seed_manifest_sha256", "7" * 64),
+                ("cache_condition", "cold"), ("scene_camera", [1, 0, 0]), ("simulation_state", "other time")]:
+            after = deepcopy(self.after)
+            for report in after:
+                report["workload"]["measurement_identity"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                compare(self.before, after)
+
+    def test_missing_machine_or_scene_identity_never_passes_comparison(self):
+        for field in ["machine", "game_sha256", "cache_seed_manifest_sha256", "cache_condition", "scene_camera", "simulation_state"]:
+            after = deepcopy(self.after)
+            for report in after:
+                del report["workload"]["measurement_identity"][field]
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "identity"):
+                compare(self.before, after)
+        after = [run(i, 10, "d") for i in range(4, 7)]
+        with self.assertRaisesRegex(ValueError, "measurement identity"):
+            compare(self.before, after)
+
+    def test_machine_identity_is_canonical_and_p90_is_reported(self):
+        after = deepcopy(self.after)
+        for report in after:
+            identity = report["workload"]["measurement_identity"]
+            report["workload"]["measurement_identity"] = dict(reversed(list(identity.items())))
+        result = compare(self.before, after)
+        self.assertIn("frame_ms_p90", result["metrics"])
+        self.assertEqual(result["metrics"]["frame_ms_p90"]["after"]["all_runs"], [15, 15.1, 15.2])
 
 
 if __name__ == "__main__":

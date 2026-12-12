@@ -9,14 +9,31 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
 import statistics
 
 from analyze import digest
 
 
 METRICS = ("average_fps", "median_fps", "one_percent_low_fps", "point_one_percent_low_fps",
-           "frame_ms_p50", "frame_ms_p95", "frame_ms_p99", "frame_ms_max", "over_16_667_ms",
+           "frame_ms_p50", "frame_ms_p90", "frame_ms_p95", "frame_ms_p99", "frame_ms_max", "over_16_667_ms",
            "long_frames_per_minute")
+
+
+def measurement_identity(workload: dict) -> str:
+    identity = workload.get("measurement_identity")
+    if not isinstance(identity, dict):
+        raise ValueError("Hardware, driver, game, cache and camera measurement identity is required")
+    for key in ("machine", "game_sha256", "cache_seed_manifest_sha256", "cache_condition", "scene_camera", "simulation_state"):
+        if not identity.get(key):
+            raise ValueError("Missing measurement identity: " + key)
+    for key in ("game_sha256", "cache_seed_manifest_sha256"):
+        if not isinstance(identity[key], str) or not re.fullmatch(r"[a-f0-9]{64}", identity[key]):
+            raise ValueError("Invalid measurement identity hash: " + key)
+    machine = identity["machine"]
+    if not isinstance(machine, dict) or any(not machine.get(key) for key in ("cpu", "gpu", "driver", "os_build", "ram_bytes")):
+        raise ValueError("Incomplete measured hardware/driver/OS identity")
+    return json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def workload_key(report: dict) -> tuple:
@@ -26,7 +43,7 @@ def workload_key(report: dict) -> tuple:
         raise ValueError("A comparison requires one observed render/output resolution")
     return (workload["settings_sha256_before"], workload["save_sha256"], workload["route_id"],
             workload["scenario"], workload["warmup_seconds"], workload["measure_seconds"],
-            workload["runtime_environment_sha256"], tuple(dimensions[0]))
+            workload["runtime_environment_sha256"], tuple(dimensions[0]), measurement_identity(workload))
 
 
 def validate_runs(reports: list[dict], arm: str) -> tuple:
@@ -67,7 +84,7 @@ def validate_runs(reports: list[dict], arm: str) -> tuple:
 def compare(before: list[dict], after: list[dict]) -> dict:
     first, second = validate_runs(before, "before"), validate_runs(after, "after")
     if first != second:
-        raise ValueError("Before and after must preserve settings, save, route, scenario, duration and observed resolutions")
+        raise ValueError("Before and after must preserve settings, save, route, scenario, duration, observed resolutions, hardware, driver, game, cache and camera")
     all_runs = before + after
     hashes = [run["evidence_sha256"]["presentmon"] for run in all_runs]
     if len(hashes) != len(set(hashes)):

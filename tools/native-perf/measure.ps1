@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory=$true)][ValidateSet('interior','urban','driving','exterior-rt','long-session')][string]$Scenario,
     [Parameter(Mandatory=$true)][string]$Output,
     [string]$LaunchRecord,
+    [string]$CaptureContext,
     [ValidateSet('operator-route','fixed-camera')][string]$InputPolicy='operator-route',
     [ValidateRange(0,300)][int]$WarmupSeconds=15,
     [ValidateRange(1,7200)][int]$MeasureSeconds=120
@@ -76,6 +77,30 @@ $record=[ordered]@{
     caller_environment=$inherited
     launch_record_sha256=if($LaunchRecord){(Get-FileHash -LiteralPath $LaunchRecord).Hash.ToLowerInvariant()}else{$null}
     runtime_environment_sha256=if($launch){$launch.runtime_environment_sha256}else{$null}
+    measurement_identity=$null
+}
+# Query machine identity once, outside the measurement interval. Context must
+# name a preserved seed inventory and a reproducible scene/camera/state.
+if($CaptureContext){
+    $context=Get-Content -Raw -LiteralPath $CaptureContext -Encoding utf8 | ConvertFrom-Json
+    foreach($name in @('game_executable','cache_seed_manifest','cache_condition','scene_camera','simulation_state')){
+        if(-not $context.$name){throw "Capture context is missing $name"}
+    }
+    $cpu=Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors
+    $video=Get-CimInstance Win32_VideoController | Select-Object Name,PNPDeviceID,DriverVersion
+    $os=Get-CimInstance Win32_OperatingSystem
+    $record.measurement_identity=[ordered]@{
+        machine=[ordered]@{cpu=@($cpu);gpu=@($video);driver=@($video | ForEach-Object {$_.DriverVersion});
+            os_build=$os.Version;ram_bytes=([int64]$os.TotalVisibleMemorySize*1024)}
+        game_sha256=(Get-FileHash -LiteralPath $context.game_executable).Hash.ToLowerInvariant()
+        cache_seed_manifest_sha256=(Get-FileHash -LiteralPath $context.cache_seed_manifest).Hash.ToLowerInvariant()
+        cache_condition=$context.cache_condition;scene_camera=$context.scene_camera;simulation_state=$context.simulation_state
+    }
+    $record.capture_context_sha256=(Get-FileHash -LiteralPath $CaptureContext).Hash.ToLowerInvariant()
+    # Hashing large inputs cannot be charged to scene warm-up or measurement.
+    [NativePerfClock]::QueryPerformanceCounter([ref]$qpc)|Out-Null
+    $record.scene_start_qpc=$qpc
+    $record.started_utc=[DateTimeOffset]::UtcNow.ToString('o')
 }
 $record | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$outputPath\workload.json" -Encoding utf8
 $csv=Join-Path $outputPath 'presentmon.csv'
