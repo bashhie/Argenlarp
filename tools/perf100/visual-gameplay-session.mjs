@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { launchWebview } from '../../launcher/tests/webview.mjs'
 
 const require = createRequire(new URL('../../launcher/package.json', import.meta.url))
@@ -90,10 +91,22 @@ try {
     const cache = JSON.parse(await readFile(inputs.cacheVerification, 'utf8'))
     assert.equal(cache.status, 'TESTED')
     assert.equal(normalized(cache.arm), normalized(inputs.cache))
+    assert.ok(inputs.cacheSeed, 'The authoritative immutable seed must be explicitly selected')
+    const gateDirectory = path.join(session, `cache-launch-gate-${Date.now()}`)
+    execFileSync('python', [fileURLToPath(new URL('./cache-launch-gate.py', import.meta.url)),
+      '--result', inputs.cacheVerification, '--seed', inputs.cacheSeed, '--arm', inputs.cache,
+      '--evidence', gateDirectory], { encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'] })
     const config = (await invoke('bootstrap')).config
     const preview = await invoke('preview_launch', { config, kind: 'play' })
     assert.ok(!preview.notices.some(notice => notice.blocking))
-    await invoke('start_process', { config, kind: 'play' })
+    assert.equal(normalized(preview.executable), normalized(runtime))
+    const environment = Object.fromEntries(preview.environment)
+    assert.equal(normalized(environment.LARP_CACHE_DIR), normalized(inputs.cache))
+    assert.equal(normalized(environment.LARP_DATA_DIR), normalized(inputs.data))
+    // Exercise the normal product button and its validation/settings workflow.
+    await page.locator('[data-action="launch"]').first().click()
+    await page.waitForFunction(async () => (await window.__TAURI_INTERNALS__.invoke('process_status')).active,
+      undefined, { timeout: 60000 })
     const status = await invoke('process_status')
     assert.ok(status.active && status.pid)
     assert.equal(status.parentPid, connection.launcherPid)
@@ -107,7 +120,8 @@ try {
       observed_runtime_image: observed.ExecutablePath,
       launch_preview_sha256: createHash('sha256').update(JSON.stringify(preview)).digest('hex'),
       runtime_sha256: await sha(runtime), launcher_sha256: await sha(launcher), cache_verification: cache,
-      launch_mode: 'argenlarp-launcher.exe production start_process API' })
+      cache_launch_gate: gateDirectory,
+      launch_mode: 'argenlarp-launcher.exe normal Launch ArgenLARP button' })
     console.log(JSON.stringify(status))
   } else if (action === 'stop') {
     await invoke('stop_process')

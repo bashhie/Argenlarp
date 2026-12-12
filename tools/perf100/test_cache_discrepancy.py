@@ -12,6 +12,20 @@ SPEC.loader.exec_module(tool)
 
 
 class DiscrepancyReportTests(unittest.TestCase):
+    def test_interrupted_source_enumeration_cannot_make_all_destination_files_appear_missing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            seed = root / "seed"
+            seed.mkdir()
+            (seed / "file").write_bytes(b"source")
+            db = root / "inventory.sqlite3"
+            connection = database(db)
+            inventory(connection, "source-before", seed)
+            connection.close()
+            with self.assertRaisesRegex(ValueError, "Both source and destination"):
+                tool.report(db, root / "report")
+            self.assertFalse((root / "report").exists())
+
     def test_missing_extensionless_pipeline_blobs_are_identified_without_inventing_hashes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -11,8 +11,17 @@ from cache_inventory import hash_stable, write_json
 
 
 def report(database_path: Path, output: Path):
-    output.mkdir(parents=True, exist_ok=False)
+    if output.exists():
+        raise FileExistsError(output)
     connection = sqlite3.connect(f"file:{database_path.resolve().as_posix()}?mode=ro", uri=True)
+    try:
+        completed = dict(connection.execute("SELECT label,complete FROM inventories"))
+        if not all(completed.get(label) == 1 for label in ["source-before", "destination-before"]):
+            raise ValueError("Both source and destination inventories must complete before a discrepancy report")
+        output.mkdir(parents=True, exist_ok=False)
+    except BaseException:
+        connection.close()
+        raise
     summary = dict(status="PARTIALLY IMPLEMENTED", database=str(database_path.resolve()),
         database_sha256=hash_stable(database_path)[0], inventories={}, missing_families={},
         missing_extensions={}, size_mismatches=0, missing=0, extra=0,

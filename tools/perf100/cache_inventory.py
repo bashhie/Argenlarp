@@ -90,7 +90,7 @@ def write_json(stream, row: dict) -> None:
 
 
 def database(path: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(path)
+    connection = sqlite3.connect(path, uri=True)
     connection.execute("PRAGMA cache_size=-8192")
     connection.execute("PRAGMA temp_store=FILE")
     connection.executescript("""
@@ -104,6 +104,7 @@ def database(path: Path) -> sqlite3.Connection:
                                            code TEXT, message TEXT);
         CREATE TABLE IF NOT EXISTS verified (path TEXT PRIMARY KEY, source_metadata TEXT,
             destination_metadata TEXT, sha256 TEXT, row_json TEXT);
+        CREATE TABLE IF NOT EXISTS inventories (label TEXT PRIMARY KEY, complete INTEGER, summary TEXT);
     """)
     return connection
 
@@ -112,6 +113,7 @@ def inventory(connection: sqlite3.Connection, label: str, root: Path) -> dict:
     """Scandir errors and reparse points are evidence, never empty directories."""
     connection.execute("DELETE FROM entries WHERE inventory=?", (label,))
     connection.execute("DELETE FROM errors WHERE inventory=?", (label,))
+    connection.execute("INSERT OR REPLACE INTO inventories VALUES (?,0,NULL)", (label,))
     connection.execute("DELETE FROM traversal")
     connection.execute("INSERT INTO traversal(path) VALUES ('')")
     summary = dict(files=0, directories=0, bytes=0, hidden=0, system=0,
@@ -169,6 +171,7 @@ def inventory(connection: sqlite3.Connection, label: str, root: Path) -> dict:
         connection.commit()
     for normalized, count in connection.execute("SELECT normalized,COUNT(*) FROM entries WHERE inventory=? GROUP BY normalized HAVING COUNT(*)>1", (label,)):
         error(normalized, "DUPLICATE_OR_COLLISION", count, "Case or Unicode normalization collision requires explicit resolution")
+    connection.execute("UPDATE inventories SET complete=1,summary=? WHERE label=?", (json.dumps(summary, sort_keys=True), label))
     connection.commit()
     return summary
 
