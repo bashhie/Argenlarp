@@ -122,6 +122,8 @@ def pin_launcher(runtime: dict, launcher: Path, build_record: Path) -> dict:
         raise ValueError("Launcher was not bound to the exact runtime manifest")
     if record.get("launcher_source_commit") != git(ROOT, "rev-parse", "HEAD"):
         raise ValueError("Launcher was built from another product source commit")
+    if record.get("launcher_source_tree") != git(ROOT, "rev-parse", "HEAD^{tree}"):
+        raise ValueError("Launcher was built from another product source tree")
     return record
 
 
@@ -208,7 +210,6 @@ def package(runtime: Path, launcher: Path, launcher_record: Path, validation: Pa
     spec = importlib.util.spec_from_file_location("argenlarp_source_package", source_tool)
     source_module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(source_module)
-    source_tree = runtime_tree
     runtime_files = subprocess.check_output(["git", "-C", str(runtime_source), "ls-files", "-z"]).split(b"\0")
     runtime_hashes = {}
     for encoded in runtime_files:
@@ -242,7 +243,6 @@ def package(runtime: Path, launcher: Path, launcher_record: Path, validation: Pa
         shutil.copy2(runtime_source / relative, destination)
         if sha(destination) != digest:
             raise ValueError(f"Copied runtime source differs: {relative}")
-        initial["runtimeSource"]["source_snapshot_files"] = len(runtime_hashes)
     initial["releaseIdentity"] = dict(product="ArgenLARP", product_version=PRODUCT_VERSION,
         product_source_commit=product_commit, product_source_tree=product_tree,
         runtime_cli_version=manifest["cli_version"], runtime_source_commit=runtime_commit,
@@ -258,8 +258,7 @@ def package(runtime: Path, launcher: Path, launcher_record: Path, validation: Pa
     release_notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     if "Gameplay validation: **BLOCKED**" not in release_notes or runtime_commit[:7] not in release_notes:
         raise ValueError("Release notes do not identify this exact blocked candidate")
-    readme = (ROOT / "argenlarp-integration/README.md").read_text(encoding="utf-8")
-    readme = readme.replace(str(ROOT), "<source-checkout>")
+    readme = source_module.sanitized_text(ROOT / "argenlarp-integration/README.md")
     release_files["argenlarp-launcher.exe"] = {"path": launcher, "bytes": launcher.stat().st_size, "sha256": sha(launcher)}
     for name, entry in runtime_inventory(runtime, dependencies).items():
         if Path(name).name.lower() in FORBIDDEN:
@@ -275,6 +274,7 @@ def package(runtime: Path, launcher: Path, launcher_record: Path, validation: Pa
         "licenses/Archivo-OFL.txt": ((ROOT / "launcher/src/fonts/OFL.txt").read_text(encoding="utf-8"), False),
         "docs/README.md": (readme, False),
         "config/settings-defaults.ini": ((ROOT / "argenlarp-integration/settings-defaults.ini").read_text(encoding="utf-8"), False),
+        "licenses/THIRD-PARTY-NOTICES.md": (source_module.sanitized_text(ROOT / "THIRD_PARTY_NOTICES.md"), False),
     }
     for relative, (text, _) in text_members.items():
         data = text.encode("utf-8")

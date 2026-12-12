@@ -4,7 +4,9 @@ import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const launcherPackage = new URL('../../launcher/package.json', import.meta.url)
 
 const [action, directory, runtimeOverride, cacheOverride, launcherOverride, dataOverride] = process.argv.slice(2)
 assert.ok(directory && path.isAbsolute(directory), 'Pass an absolute session directory')
@@ -19,13 +21,17 @@ if (action === 'open') {
   const launcher = launcherOverride ?? path.join(baseline, 'argenlarp-launcher.exe')
   if (!launcherOverride) assert.equal(await hash(launcher), inputs.launcher_sha256)
   if (!runtimeOverride) assert.equal(await hash(runtime), inputs.runtime_sha256)
-  const support = process.env.ARGENLARP_WEBVIEW_SUPPORT ?? 'D:/ArgenLARP-builds/runtime-extreme-20261211/continuation-sol/product/launcher/tests/webview.mjs'
+  const support = process.env.ARGENLARP_WEBVIEW_SUPPORT
+    ? path.resolve(process.env.ARGENLARP_WEBVIEW_SUPPORT)
+    : fileURLToPath(new URL('../../launcher/tests/webview.mjs', import.meta.url))
   const { launchWebview } = await import(pathToFileURL(support))
   await mkdir(session)
   const home = path.join(session, 'launcher-home')
   const native = await launchWebview(launcher, home)
   const invoke = (command, args = {}) => native.page.evaluate(({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), { command, args })
-  const previous = JSON.parse(await readFile('D:/ArgenLARP-builds/runtime-extreme-20261211/final-integration/interactive-session-01/config-used.json', 'utf8'))
+  const baselineConfig = process.env.ARGENLARP_BASELINE_CONFIG
+  assert.ok(baselineConfig && path.isAbsolute(baselineConfig), 'Set ARGENLARP_BASELINE_CONFIG to the preserved launch profile')
+  const previous = JSON.parse(await readFile(baselineConfig, 'utf8'))
   const config = (await invoke('bootstrap')).config
   Object.assign(config, previous)
   config.paths = { ...config.paths, larpExe: runtime, dataDir: dataOverride ?? path.join(baseline, 'data-arm-A'), cacheDir: cache,
@@ -53,7 +59,7 @@ if (action === 'open') {
   process.exit(0)
 }
 
-const require = createRequire('D:/ArgenLARP-builds/runtime-extreme-20261211/continuation-sol/product/launcher/package.json')
+const require = createRequire(launcherPackage)
 const { chromium } = require('playwright')
 const connection = JSON.parse(await readFile(path.join(session, 'connection.json'), 'utf8'))
 const browser = await chromium.connectOverCDP(connection.endpoint)

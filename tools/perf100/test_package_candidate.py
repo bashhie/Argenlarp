@@ -73,6 +73,11 @@ class CandidateArchiveTests(unittest.TestCase):
             package.verify_archive(self.archive, self.root / "traversal", "ArgenLARP", {})
         self.assertFalse((self.root / "outside").exists())
 
+    def test_product_and_launcher_source_identity_must_match_exact_committed_tree(self):
+        source = (package.ROOT / "tools/perf100/build-matched-launcher.ps1").read_text(encoding="utf-8")
+        self.assertIn("launcher_source_tree", source)
+        self.assertNotIn("D:/ArgenLARP-builds/runtime-extreme", (package.ROOT / "tools/perf100/launcher-session.mjs").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
