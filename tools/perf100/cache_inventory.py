@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import time
 import unicodedata
 
 
@@ -118,7 +119,8 @@ def inventory(connection: sqlite3.Connection, label: str, root: Path) -> dict:
     connection.execute("DELETE FROM traversal")
     connection.execute("INSERT INTO traversal(path) VALUES ('')")
     summary = dict(files=0, directories=0, bytes=0, hidden=0, system=0,
-                   reparse=0, unicode=0, long_paths=0, maximum_depth=0, errors=0)
+                    reparse=0, unicode=0, long_paths=0, maximum_depth=0, errors=0)
+    last_progress = time.monotonic()
 
     def error(relative, classification, code, message):
         connection.execute("INSERT INTO errors VALUES (?,?,?,?,?)",
@@ -170,6 +172,10 @@ def inventory(connection: sqlite3.Connection, label: str, root: Path) -> dict:
                   getattr(exc, "winerror", None) or exc.errno, str(exc))
         connection.execute("UPDATE traversal SET done=1 WHERE path=?", (relative_dir,))
         connection.commit()
+        if time.monotonic() - last_progress >= 10:
+            print(json.dumps(dict(inventory=label, phase="enumerating", complete=False,
+                                  **summary)), flush=True)
+            last_progress = time.monotonic()
     for normalized, count in connection.execute("SELECT normalized,COUNT(*) FROM entries WHERE inventory=? GROUP BY normalized HAVING COUNT(*)>1", (label,)):
         error(normalized, "DUPLICATE_OR_COLLISION", count, "Case or Unicode normalization collision requires explicit resolution")
     connection.execute("UPDATE inventories SET complete=1,summary=? WHERE label=?", (json.dumps(summary, sort_keys=True), label))

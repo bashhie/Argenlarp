@@ -28,6 +28,27 @@ class CacheLaunchGateTests(unittest.TestCase):
     def test_unchanged_hashed_cache_is_accepted_without_rehashing_contents(self):
         self.assertEqual(self.gate()["status"], "TESTED")
 
+    def test_external_journal_is_published_with_exact_hash_and_complete_inventory(self):
+        from cache_inventory import hash_stable
+        journal = self.root / "journal"
+        evidence = self.root / "gate"
+        result = tool.gate(self.result, self.seed, self.arm, evidence, journal)
+        self.assertEqual(result["status"], "TESTED")
+        self.assertEqual((journal / "inventory.sqlite3").read_bytes(),
+                         (evidence / "inventory.sqlite3").read_bytes())
+        self.assertEqual(hash_stable(evidence / "inventory.sqlite3")[0], result["journal_sha256"])
+
+    def test_external_journal_cannot_modify_the_seed_or_disposable_arm(self):
+        for journal in [self.seed / "journal", self.arm / "journal"]:
+            evidence = self.root / ("gate-seed" if journal.parent == self.seed else "gate-arm")
+            with self.assertRaisesRegex(ValueError, "overlap"):
+                tool.gate(self.result, self.seed, self.arm, evidence, journal)
+            self.assertFalse(journal.exists())
+
+    def test_external_journal_cannot_overlap_evidence(self):
+        with self.assertRaisesRegex(ValueError, "must not overlap"):
+            tool.gate(self.result, self.seed, self.arm, self.root / "gate", self.root / "gate/journal")
+
     def test_mutated_or_added_members_prevent_launch(self):
         (self.arm / "added").write_bytes(b"unexpected cache writer")
         with self.assertRaisesRegex(ValueError, "changed after acceptance"):

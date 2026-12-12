@@ -93,9 +93,11 @@ try {
     assert.equal(normalized(cache.arm), normalized(inputs.cache))
     assert.ok(inputs.cacheSeed, 'The authoritative immutable seed must be explicitly selected')
     const gateDirectory = path.join(session, `cache-launch-gate-${Date.now()}`)
+    const gateArgs = inputs.cacheJournalDirectory ? ['--journal-directory',
+      path.join(inputs.cacheJournalDirectory, `launch-gate-${Date.now()}`)] : []
     execFileSync('python', [fileURLToPath(new URL('./cache-launch-gate.py', import.meta.url)),
       '--result', inputs.cacheVerification, '--seed', inputs.cacheSeed, '--arm', inputs.cache,
-      '--evidence', gateDirectory], { encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'] })
+      '--evidence', gateDirectory, ...gateArgs], { encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'] })
     const config = (await invoke('bootstrap')).config
     const preview = await invoke('preview_launch', { config, kind: 'play' })
     assert.ok(!preview.notices.some(notice => notice.blocking))

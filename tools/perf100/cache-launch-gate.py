@@ -4,12 +4,14 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import shutil
 
 from cache_inventory import database, export_inventory, hash_stable, inventory, write_json
 from cache_reconcile import roots
 
 
-def gate(result_path: Path, expected_seed: Path, expected_arm: Path, evidence: Path):
+def gate(result_path: Path, expected_seed: Path, expected_arm: Path, evidence: Path,
+         journal_directory: Path | None = None):
     seed, arm, evidence = roots(expected_seed, expected_arm, evidence)
     result_path = result_path.resolve()
     accepted = json.loads(result_path.read_text(encoding="utf-8"))
@@ -26,7 +28,14 @@ def gate(result_path: Path, expected_seed: Path, expected_arm: Path, evidence: P
         if hash_stable(result_path.parent / name)[0] != accepted.get(field):
             raise ValueError("Accepted cache evidence changed: " + name)
     evidence.mkdir(parents=True, exist_ok=False)
-    current = database(evidence / "inventory.sqlite3")
+    journal = evidence / "inventory.sqlite3"
+    if journal_directory:
+        _, _, directory = roots(seed, arm, journal_directory)
+        if directory == evidence or directory.is_relative_to(evidence) or evidence.is_relative_to(directory):
+            raise ValueError("Working gate journal and retained evidence must not overlap")
+        directory.mkdir(parents=True, exist_ok=False)
+        journal = directory / "inventory.sqlite3"
+    current = database(journal)
     try:
         current.execute("ATTACH DATABASE ? AS accepted", (f"file:{(result_path.parent / 'inventory.sqlite3').as_posix()}?mode=ro",))
         if current.execute("SELECT COUNT(*) FROM accepted.verified").fetchone()[0] != accepted["files"]:
@@ -55,18 +64,29 @@ def gate(result_path: Path, expected_seed: Path, expected_arm: Path, evidence: P
             files=accepted["files"], identity_mismatches=mismatch_count, counts=counts,
             verification="Complete fresh file identity inventories match the independently hashed acceptance journal",
             gameplay="BLOCKED")
+        current.commit()
+        current.close()
+        current = None
+        if journal_directory:
+            with journal.open("rb") as incoming, (evidence / "inventory.sqlite3").open("xb") as outgoing:
+                shutil.copyfileobj(incoming, outgoing, 1024 * 1024)
+            if hash_stable(journal)[0] != hash_stable(evidence / "inventory.sqlite3")[0]:
+                raise ValueError("Published launch gate journal failed hash verification")
+        result["journal_sha256"] = hash_stable(evidence / "inventory.sqlite3")[0]
         with (evidence / "result.json").open("x", encoding="utf-8") as stream:
             json.dump(result, stream, indent=2)
         if mismatch_count:
             raise ValueError("Cache changed after acceptance; launcher execution refused")
         return result
     finally:
-        current.close()
+        if current is not None:
+            current.close()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ["result", "seed", "arm", "evidence"]:
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--journal-directory", type=Path)
     args = parser.parse_args()
-    print(json.dumps(gate(args.result, args.seed, args.arm, args.evidence), indent=2))
+    print(json.dumps(gate(args.result, args.seed, args.arm, args.evidence, args.journal_directory), indent=2))
