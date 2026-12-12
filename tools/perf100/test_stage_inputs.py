@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 import os
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("stage_inputs", Path(__file__).with_name("stage-inputs.py"))
 stage = importlib.util.module_from_spec(SPEC)
@@ -39,6 +40,37 @@ class SeedVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inventories differ"):
             stage.verify_seed(self.seed, self.arm)
         self.assertFalse((self.arm / "second").exists())
+
+    def test_pending_hash_work_is_bounded_for_large_inventories(self):
+        for root in [self.seed, self.arm]:
+            for index in range(300):
+                (root / str(index)).write_bytes(b"cache entry")
+        executor = stage.ThreadPoolExecutor
+        batch_sizes = []
+
+        class BoundedExecutor(executor):
+            def map(self, function, iterable, *args, **kwargs):
+                values = list(iterable)
+                batch_sizes.append(len(values))
+                return super().map(function, values, *args, **kwargs)
+
+        with patch.object(stage, "ThreadPoolExecutor", BoundedExecutor):
+            result = stage.verify_seed(self.seed, self.arm)
+        self.assertEqual(len(result["files"]), 301)
+        self.assertEqual(batch_sizes, [128, 128, 45])
+
+    def test_members_added_during_hashing_prevent_sealing(self):
+        original_hash = stage.sha
+
+        def add_during_hash(path):
+            (self.seed / "new-entry").write_bytes(b"concurrent publication")
+            return original_hash(path)
+
+        with patch.object(stage, "sha", side_effect=add_during_hash):
+            with self.assertRaisesRegex(ValueError, "inventories changed"):
+                stage.verify_seed(self.seed, self.arm)
+        self.assertTrue((self.seed / "new-entry").exists())
+        self.assertFalse((self.arm / "new-entry").exists())
 
 
 if __name__ == "__main__":

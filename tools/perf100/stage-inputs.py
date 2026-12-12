@@ -30,9 +30,16 @@ def verify_seed(seed: Path, arm: Path) -> dict:
             raise ValueError(f"Cache bytes differ or changed during verification: {relative}")
         return dict(path=relative, bytes=before[0][0], sha256=actual)
 
-    # Bound I/O concurrency; this is evidence collection outside runtime hot paths.
+    # Executor.map eagerly submits every input on Python 3.12. Bound pending
+    # futures as well as active I/O: a real cache can have hundreds of thousands
+    # of entries, each future otherwise retaining its own synchronization state.
+    relative_paths = sorted(original)
+    files = []
     with ThreadPoolExecutor(max_workers=2) as workers:
-        files = list(workers.map(verify, sorted(original)))
+        for start in range(0, len(relative_paths), 128):
+            files.extend(workers.map(verify, relative_paths[start:start + 128]))
+    if original.keys() != members(seed).keys() or clone.keys() != members(arm).keys():
+        raise ValueError("Cache inventories changed during verification; preserve both")
     return dict(seed=str(seed), arm=str(arm), verification="SHA-256 of every source and clone file; stable size and mtime during hash", files=files)
 
 
