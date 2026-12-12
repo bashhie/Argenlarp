@@ -46,6 +46,38 @@ class IdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "relative member"):
             build.integration_identity(self.root)
 
+    def test_missing_provenance_and_missing_patch_cannot_supply_an_identity(self):
+        provenance = self.integration / "port-provenance.json"
+        provenance.unlink()
+        with self.assertRaises(FileNotFoundError):
+            build.integration_identity(self.root)
+        self.write_provenance()
+        self.patch.unlink()
+        with self.assertRaises(FileNotFoundError):
+            build.integration_identity(self.root)
+
+    def test_invalid_hash_values_fail_without_accepting_environment_defaults(self):
+        for value in [None, 42, "", "f" * 63, "F" * 64, "g" * 64]:
+            with self.subTest(value=value):
+                self.provenance["patch_sha256"] = value
+                self.write_provenance()
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    build.integration_identity(self.root)
+
+    def test_windows_absolute_rooted_and_drive_relative_patch_paths_are_refused(self):
+        for name in ["C:/outside.patch", "C:outside.patch", "\\outside.patch", "../outside.patch", "", None]:
+            with self.subTest(name=name):
+                self.provenance["patch"] = name
+                self.write_provenance()
+                with self.assertRaisesRegex(ValueError, "relative member"):
+                    build.integration_identity(self.root)
+
+    def test_repeated_derivation_is_identical_without_changing_patch_bytes(self):
+        before = self.patch.read_bytes()
+        first, second = [build.integration_identity(self.root) for _ in range(2)]
+        self.assertEqual(first, second)
+        self.assertEqual(self.patch.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

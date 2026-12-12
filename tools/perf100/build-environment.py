@@ -14,13 +14,18 @@ def integration_identity(product: Path) -> dict:
     directory = product / "argenlarp-integration/f10-integration"
     provenance_file = directory / "port-provenance.json"
     provenance = json.loads(provenance_file.read_text(encoding="utf-8-sig"))
-    relative = Path(provenance["patch"])
-    if relative.is_absolute() or ".." in relative.parts:
+    member = provenance["patch"]
+    if not isinstance(member, str) or not member:
+        raise ValueError("Integration patch must name a relative member of the provenance directory")
+    relative = Path(member)
+    if relative.is_absolute() or relative.drive or relative.root or ".." in relative.parts:
         raise ValueError("Integration patch must be a relative member of the provenance directory")
-    patch = directory / relative
+    patch = (directory / relative).resolve()
+    if not patch.is_relative_to(directory.resolve()):
+        raise ValueError("Integration patch must resolve to a relative member of the provenance directory")
     expected = provenance["patch_sha256"]
     actual = hashlib.sha256(patch.read_bytes()).hexdigest()
-    if not re.fullmatch(r"[0-9a-f]{64}", expected) or actual != expected:
+    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected) or actual != expected:
         raise ValueError("Integration patch does not match its retained provenance SHA-256")
     return dict(patch_sha256=actual, patch=str(patch), provenance=str(provenance_file),
                 provenance_sha256=hashlib.sha256(provenance_file.read_bytes()).hexdigest())
