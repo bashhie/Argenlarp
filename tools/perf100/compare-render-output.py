@@ -126,6 +126,17 @@ def compare(reference: Path, candidate: Path, output: Path, absolute: float, rms
     al, at = decode(a, left["color_space"], ai)
     bl, bt = decode(b, right["color_space"], bi)
     included, mask_hash = binary_mask(mask, a.size) if mask else (np.ones((a.height, a.width), dtype=bool), None)
+    derived_masks = []
+    for metadata, capture in [(reference, left), (candidate, right)]:
+        if capture.get("comparison_mask"):
+            required = (metadata.parent / capture["comparison_mask"]).resolve()
+            valid, digest = binary_mask(required, a.size)
+            if capture.get("alignment") and capture["alignment"][-1].get("valid_mask_sha256") != digest:
+                raise ValueError("Alignment validity mask differs from recorded provenance")
+            included &= valid
+            derived_masks.append((required, digest))
+    if not included.any():
+        raise ValueError("Combined comparison masks include no pixels")
     result, maximum = metrics(al, bl, included)
     count = int(included.sum())
     alpha_error = None
@@ -140,6 +151,9 @@ def compare(reference: Path, candidate: Path, output: Path, absolute: float, rms
         result["alpha_mae"] = float(alpha_error[included].mean())
         result["alpha_max_error"] = float(alpha_error[included].max())
         result["max_error"] = float(maximum.max())
+        result["rgb_psnr_db"], result["rgb_psnr_infinite"] = result["psnr_db"], result["psnr_infinite"]
+        result["psnr_db"] = 20 * math.log10(1 / result["rmse"]) if result["rmse"] else None
+        result["psnr_infinite"] = result["rmse"] == 0
     exceeded = int((maximum > absolute).sum())
     exact = np.any(np.asarray(a) != np.asarray(b), axis=-1)
     result.update(status="TESTED", tool_version=VERSION, timestamp_utc=datetime.now(timezone.utc).isoformat(),
@@ -185,10 +199,12 @@ def compare(reference: Path, candidate: Path, output: Path, absolute: float, rms
     checks = [(reference, metadata_hashes[0]), (candidate, metadata_hashes[1]),
         (left_path, ai["sha256"]), (right_path, bi["sha256"])]
     checks += [(mask, mask_hash)] if mask else []
+    checks += derived_masks
     checks += [(regions, regions_hash)] if regions else []
     if any(sha(path) != digest for path, digest in checks):
         raise ValueError("Input changed during comparison")
     result["regions_sha256"] = regions_hash
+    result["required_alignment_masks"] = [{"path": str(path), "sha256": digest} for path, digest in derived_masks]
     output.mkdir(parents=True, exist_ok=False)
     heat = np.zeros(included.shape)
     heat[included] = maximum
