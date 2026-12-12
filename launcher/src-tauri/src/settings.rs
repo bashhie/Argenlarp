@@ -94,7 +94,7 @@ fn legacy_locale(value: &str) -> Option<&'static str> {
 /// locale service. Explicit launcher selections remain authoritative.
 pub fn legacy_game_language(text: &str) -> Option<&'static str> {
     text.trim_start_matches('\u{feff}').lines().filter_map(entry)
-        .filter(|(key, _)| *key == "language").next_back()
+        .rfind(|(key, _)| *key == "language")
         .and_then(|(_, value)| legacy_locale(value))
 }
 

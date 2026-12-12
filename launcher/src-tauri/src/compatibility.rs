@@ -254,13 +254,12 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
                     );
                 }
             }
-            if values.get("frame_generator").is_some_and(|v| v == "xess") {
-                if let Some(multiplier) = values
+            if values.get("frame_generator").is_some_and(|v| v == "xess")
+                && let Some(multiplier) = values
                     .get("frame_generation")
                     .and_then(|v| v.strip_suffix('x'))
-                {
-                    plan.env("LARP_XESS_FG", multiplier);
-                }
+            {
+                plan.env("LARP_XESS_FG", multiplier);
             }
             crate::vodka::validate_graphics(&values)?;
             if values.get("upscaler").is_some_and(|v| v == "off")

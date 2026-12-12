@@ -595,19 +595,17 @@ impl Source {
                 "Ambiguous save folder; select its saves directory"
             );
             let root = roots.into_iter().next().unwrap_or_else(|| path.to_owned());
-            if root.file_name().is_some_and(|n| n == "saves") {
-                if let Some(title) = root
+            if root.file_name().is_some_and(|n| n == "saves")
+                && let Some(title) = root
                     .parent()
                     .and_then(Path::file_name)
                     .and_then(|n| n.to_str())
-                {
-                    if title.len() == 8 && title.bytes().all(|b| b.is_ascii_hexdigit()) {
-                        ensure!(
-                            title.eq_ignore_ascii_case(&target.title_id),
-                            "This save folder belongs to a different game/title ID"
-                        );
-                    }
-                }
+                && title.len() == 8 && title.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                ensure!(
+                    title.eq_ignore_ascii_case(&target.title_id),
+                    "This save folder belongs to a different game/title ID"
+                );
             }
             let files = walk(&root).context("Reading source save folder")?;
             let digest = revision(&files)?;

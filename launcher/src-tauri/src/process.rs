@@ -575,8 +575,9 @@ impl Runner {
                 }
                 let mut a = runner.active.lock().unwrap_or_else(|e| e.into_inner());
                 for l in &lines {
-                    if kind == Kind::Play {
-                        if let Some(phase) = runtime_phase(runtime_stage, &l.text) {
+                    if kind == Kind::Play
+                        && let Some(phase) = runtime_phase(runtime_stage, &l.text)
+                    {
                             runtime_stage = phase;
                             stage_at = Instant::now();
                             timeout_reported = false;
@@ -597,7 +598,6 @@ impl Runner {
                                 a.status.message = message.into();
                             }
                             let _ = app.emit("process-status", &a.status);
-                        }
                     }
                     if kind == Kind::Shaders
                         && let Some((d, t)) = progress(&l.text)
