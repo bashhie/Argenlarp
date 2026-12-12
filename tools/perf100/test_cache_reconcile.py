@@ -90,6 +90,21 @@ class CacheReconciliationTests(unittest.TestCase):
         self.assertTrue((self.root / "copy-evidence/copy.log").is_file())
         self.assertFalse((self.root / "copy-evidence/copy-result.json").exists())
 
+    def test_primary_copy_wrapper_copies_legacy_and_scoped_pipeline_entries(self):
+        import subprocess
+        for relative in ["pipelines/blobs/00/entry", "pipelines/blobs-windows-current/00/entry"]:
+            path = self.seed / relative
+            path.parent.mkdir(parents=True)
+            path.write_bytes(relative.encode())
+        source = Path(__file__).with_name("clone-cache-arm.ps1")
+        completed = subprocess.run(["powershell.exe", "-NoProfile", "-File", str(source),
+            "-Seed", str(self.seed), "-Destination", str(self.root / "new-arm"),
+            "-EvidenceDirectory", str(self.root / "copy-evidence")], capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        result = json.loads((self.root / "copy-evidence/copy-result.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(result["status"], "TESTED")
+        self.assertEqual(result["files"], 2)
+
     def test_reuse_is_bound_to_exact_source_and_destination_identity(self):
         (self.seed / "file").write_bytes(b"aaaa")
         self.run_copy(repair=True)
