@@ -1,53 +1,38 @@
 # ArgenLARP engineering candidate
 
-Product identity: **ArgenLARP**, version **2.0.0-rc.1**.
-Executables: `argenlarp.exe` and `argenlarp-launcher.exe`.
-The launcher is the normal entry point. Its pinned manifest identifies this
-runtime source-built from VODKA v0.6.0 with the ArgenLARP F10 integration.
+Product version: **2.0.0-rc.1**. Start `argenlarp-launcher.exe`; its approved
+manifest selects `runtime/argenlarp.exe` before configuration and initialization.
 
-## Validation
+Runtime source: `ee05228`, on `perf/argenlarp-release-runtime-20261212-r4`.
+The source archive includes that exact runtime checkout alongside the product
+and its historical pristine integration reference. The manifest separately
+identifies the runtime's VODKA v0.6.0 base and the ArgenLARP integration patch.
 
-- Runtime source `0edbfb4` passed the full workspace suite: 908 passed, 0
-  failed, 37 ignored. Its locked Windows x86-64 Release build succeeded.
-- The runtime successor adds bounded Xbox rectangle-shader signature parsing.
-  Its full Debug workspace suite passed: 908 passed, 0 failed, 37 ignored;
-  Debug build and masked-shader offline DXIL checks for 31 pixel programs at
-  wave32 and wave64 also passed. A combined successor Release build remains
-  pending.
-- D3D12 Debug Layer and GPU-Based Validation were enabled for the real
-  copy/compute/graphics queue test. Its fence synchronization, allocator
-  retirement, and 256 KiB readback passed without a validation error.
-- Xbox inventory covers 88,744 recorded pipeline creations. This counts
-  creations, not every drawn permutation. PS5-specific shader, binding, and
-  pipeline evidence is unavailable.
-- Product, launcher, image-comparison, performance-tool, and packaging tests
-  have separate hashed results in the retained continuation evidence.
+Gameplay validation: **BLOCKED**. Packaging precedes the mandatory interactive
+acceptance test; this archive is an engineering candidate, not a stable release.
+The actual package validation record lists observed commands and results. A
+build, unit test or launcher configuration child does not certify gameplay.
 
-## Visual correctness and gameplay
+The preserved predecessor `cff60c3` completed 913 workspace tests with zero
+failures and 37 ignored tests. Its strict Clippy gate failed. This successor
+fixes the declared Rust minimum, bytecode API naming, typed native exports,
+intentional resource ownership and target diagnostics. Its own immutable
+validation results must be checked separately; predecessor counts do not
+certify the successor.
 
-`VERIFIED IN GAME`: **BLOCKED**. The exact launcher/runtime pair has not yet
-completed an interactive gameplay session. Matching Xbox/PS5 images requires
-aligned captures of the same scene, camera, simulation state, resolution,
-render settings, temporal frame and color space. A pixel-difference tool is
-provided; no console reference capture is currently available, and no 1:1
-visual-parity claim is made.
+All source-bound binary hashes, dependency hashes and source trees are in the
+runtime manifest and source manifest. Existing cache and history data remain
+preserved. Gameplay tests require independent profile/save/cache copies.
 
-PS5 shader and pipeline parity is **BLOCKED** because neither reference
-metadata nor matching console captures are available. Identical console and PC
-shader binaries are not a meaningful parity requirement; observable rendering
-and compute output are.
+Allocator CPU benchmarks remain synthetic. No controlled native FPS gain or
+long-session stability is established by them. Frame Generation must be off
+for native FPS measurements; warm and cold startup are separate cohorts.
 
-## Performance and release status
+The retained Xbox inventory covers 88,744 creation records, including 86,062
+graphics records. The 65-program input corpus includes 31 pixel programs.
+Offline wave32/wave64 DXIL validation is separate from hardware execution.
+There is no wave64 hardware result and no matching Xbox/PS5 reference capture.
+Visual parity and unavailable PS5 pipeline details remain **BLOCKED**.
 
-The five allocator implementations were compared over 7,885 synthetic workload
-distributions with 33,000+ oracle-checked allocator operations per arm. The
-word-search bitmap substantially reduces synthetic 16/64-page fragmented
-cycles while retaining bitmap-sized metadata. The single-page fast-path
-candidate recovers common allocation latency. Sorted runs remain faster in
-mixed and long churn workloads. These synthetic CPU results do not establish
-gameplay FPS or frame-time improvement. No controlled native-FPS gameplay A/B
-result or five-run long-session soak is available.
-
-Frame Generation must remain off in any native-FPS comparison. Caches, saves
-and settings must use isolated verified copies. This engineering candidate is
-not a stable release; AMD and Linux/Proton soak coverage remains outstanding.
+Windows AMD and Linux/Proton soak coverage is still required before a stable
+release. See external continuation evidence for exact remaining blockers.
