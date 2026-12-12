@@ -6,7 +6,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const [action, directory, runtimeOverride, cacheOverride] = process.argv.slice(2)
+const [action, directory, runtimeOverride, cacheOverride, launcherOverride, dataOverride] = process.argv.slice(2)
 assert.ok(directory && path.isAbsolute(directory), 'Pass an absolute session directory')
 const hash = async file => createHash('sha256').update(await readFile(file)).digest('hex')
 const session = path.resolve(directory)
@@ -16,8 +16,8 @@ if (action === 'open') {
   assert.equal(inputs.status, 'TESTED')
   const runtime = runtimeOverride ?? path.join(baseline, 'runtime/argenlarp.exe')
   const cache = cacheOverride ?? inputs.writable_cache
-  const launcher = path.join(baseline, 'argenlarp-launcher.exe')
-  assert.equal(await hash(launcher), inputs.launcher_sha256)
+  const launcher = launcherOverride ?? path.join(baseline, 'argenlarp-launcher.exe')
+  if (!launcherOverride) assert.equal(await hash(launcher), inputs.launcher_sha256)
   if (!runtimeOverride) assert.equal(await hash(runtime), inputs.runtime_sha256)
   const support = process.env.ARGENLARP_WEBVIEW_SUPPORT ?? 'D:/ArgenLARP-builds/runtime-extreme-20261211/continuation-sol/product/launcher/tests/webview.mjs'
   const { launchWebview } = await import(pathToFileURL(support))
@@ -28,7 +28,7 @@ if (action === 'open') {
   const previous = JSON.parse(await readFile('D:/ArgenLARP-builds/runtime-extreme-20261211/final-integration/interactive-session-01/config-used.json', 'utf8'))
   const config = (await invoke('bootstrap')).config
   Object.assign(config, previous)
-  config.paths = { ...config.paths, larpExe: runtime, dataDir: path.join(baseline, 'data-arm-A'), cacheDir: cache,
+  config.paths = { ...config.paths, larpExe: runtime, dataDir: dataOverride ?? path.join(baseline, 'data-arm-A'), cacheDir: cache,
     shaderReplace: path.join(path.dirname(runtime), 'shader-replace'), fsrDir: path.join(path.dirname(runtime), 'fsr'), pipelineCache: '' }
   config.launch.collectTelemetry = true
   config.compatibility.lazyPipelines = '1'
