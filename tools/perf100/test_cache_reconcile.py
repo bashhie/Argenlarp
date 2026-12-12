@@ -148,9 +148,45 @@ class CacheReconciliationTests(unittest.TestCase):
         self.assertGreater(result["source-before"]["long_paths"], 0)
 
     def test_case_collision_is_rejected_even_on_case_sensitive_filesystems(self):
-        connection = inv.database(self.root / "inventory.sqlite3")
-        self.assertEqual(inv.canonical("d/Á"), inv.canonical("D/A\u0301"))
-        connection.close()
+        (self.seed / "Á").write_bytes(b"one name")
+        (self.seed / "A\u0301").write_bytes(b"normalization collision")
+        with self.assertRaisesRegex(ValueError, "Inventory errors"):
+            self.run_copy()
+        row = json.loads((self.root / "evidence/inventory-errors.jsonl").read_text())
+        self.assertEqual(row["classification"], "DUPLICATE_OR_COLLISION")
+
+    def test_hardlinked_destination_is_not_disposable(self):
+        (self.seed / "file").write_bytes(b"immutable source")
+        os.link(self.seed / "file", self.arm / "file")
+        result = self.run_copy()
+        self.assertEqual(result["status"], "BLOCKED")
+        row = json.loads((self.root / "evidence/discrepancies.jsonl").read_text())
+        self.assertEqual(row["classification"], "PATH_ERROR")
+        self.assertIn("hard link", row["error"])
+
+    def test_unexpected_destination_file_has_explicit_disposition(self):
+        (self.seed / "file").write_bytes(b"source")
+        (self.arm / "file").write_bytes(b"source")
+        (self.arm / "unexpected").write_bytes(b"preserved")
+        result = self.run_copy()
+        self.assertEqual(result["status"], "BLOCKED")
+        rows = list(map(json.loads, (self.root / "evidence/discrepancies.jsonl").read_text().splitlines()))
+        self.assertEqual(rows[-1]["path"], "unexpected")
+        self.assertFalse(rows[-1]["source_exists"])
+        self.assertEqual(rows[-1]["final_disposition"], "DUPLICATE_OR_COLLISION")
+
+    @unittest.skipUnless(os.name == "nt", "Windows hidden/system attribute traversal")
+    def test_hidden_system_files_are_included_in_full_integrity_verification(self):
+        import ctypes
+        path = self.seed / "hidden"
+        path.write_bytes(b"hidden source")
+        self.assertTrue(ctypes.windll.kernel32.SetFileAttributesW(str(path), 2 | 4))
+        self.addCleanup(lambda: ctypes.windll.kernel32.SetFileAttributesW(str(path), 32))
+        result = self.run_copy(repair=True)
+        self.assertEqual(result["status"], "TESTED")
+        self.assertEqual(result["source-before"]["hidden"], 1)
+        self.assertEqual(result["source-before"]["system"], 1)
+        self.assertEqual((self.arm / "hidden").read_bytes(), b"hidden source")
 
     def test_symlinks_or_junctions_cannot_escape_inventory(self):
         (self.seed / "file").write_bytes(b"source")

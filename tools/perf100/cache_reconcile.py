@@ -114,6 +114,8 @@ def process_file(seed, arm, evidence, relative, source_meta, destination_meta,
         try:
             if cancellation and cancellation.is_set():
                 raise CacheFailure("READ_ERROR", "Cancellation requested before file processing", "CANCELLED")
+            if destination_meta and source_meta["inode"] and (source_meta["device"], source_meta["inode"]) == (destination_meta["device"], destination_meta["inode"]):
+                raise CacheFailure("PATH_ERROR", "Disposable cache member is a hard link to its immutable seed: " + relative)
             # Reuse requires the exact file identity from this tool, and fresh
             # metadata checks of both paths; old size-only manifests do not qualify.
             if cached and cached["source_metadata"] == source_meta and cached["destination_metadata"] == destination_meta:
@@ -197,6 +199,9 @@ def reconcile(seed, arm, evidence, *, repair=False, preserve_incomplete=False,
             summary[label] = inventory(connection, label, root)
             summary[label + "_sha256"] = export_inventory(connection, label, evidence / (label + ".jsonl"))
             print(json.dumps(dict(inventory=label, **summary[label])), flush=True)
+        with (evidence / "inventory-errors.jsonl").open("x", encoding="utf-8", newline="\n") as errors:
+            for label, relative, category, code, message in connection.execute("SELECT * FROM errors ORDER BY inventory,path"):
+                write_json(errors, dict(inventory=label, path=relative, classification=category, error_code=code, error=message))
         if summary["source-before"]["errors"] or summary["destination-before"]["errors"]:
             raise CacheFailure("PATH_ERROR", "Inventory errors must be resolved; inspect inventory.sqlite3 errors")
         if not summary["source-before"]["files"]:
@@ -273,6 +278,16 @@ def reconcile(seed, arm, evidence, *, repair=False, preserve_incomplete=False,
                         raise CacheFailure("READ_ERROR", "Cancelled safely; verified journal and partials preserved", "CANCELLED")
                     if counts["verified"] and counts["verified"] % 1024 == 0:
                         print(json.dumps(dict(progress=counts, total=summary["source-before"]["files"])), flush=True)
+                for relative, kind, encoded in connection.execute("""SELECT d.path,d.kind,d.metadata FROM entries d
+                    WHERE d.inventory='destination-before' AND NOT EXISTS (
+                    SELECT 1 FROM entries s WHERE s.inventory='source-before' AND s.path=d.path) ORDER BY d.path"""):
+                    info = json.loads(encoded)
+                    write_json(report, dict(path=relative, file_type=Path(relative).suffix or kind,
+                        source_exists=False, destination_exists=True, source_size=None, destination_size=info["bytes"],
+                        source_hash=None, destination_hash=None, source_metadata=None, destination_metadata=info,
+                        classification="DUPLICATE_OR_COLLISION", copy_status="unexpected-destination-member",
+                        error_code=None, retry_count=0, final_disposition="DUPLICATE_OR_COLLISION"))
+                    counts["failed"] += 1
         summary.update(counts)
         connection.commit()
         for event, handler in previous_handlers.items():
@@ -299,10 +314,15 @@ def reconcile(seed, arm, evidence, *, repair=False, preserve_incomplete=False,
                 and not summary["source-after"]["errors"] and not summary["destination-after"]["errors"]):
             # Reconcile the exact identities verified by workers with the final inventory.
             mismatches = 0
-            for relative, source_encoded, destination_encoded in connection.execute("SELECT path,source_metadata,destination_metadata FROM verified ORDER BY path"):
-                for label, encoded in [("source-after", source_encoded), ("destination-after", destination_encoded)]:
-                    observed = connection.execute("SELECT metadata FROM entries WHERE inventory=? AND path=?", (label, relative)).fetchone()
-                    mismatches += observed is None or json.loads(observed[0]) != json.loads(encoded)
+            with (evidence / "final-identity-mismatches.jsonl").open("x", encoding="utf-8", newline="\n") as errors:
+                for relative, source_encoded, destination_encoded in connection.execute("SELECT path,source_metadata,destination_metadata FROM verified ORDER BY path"):
+                    for label, encoded in [("source-after", source_encoded), ("destination-after", destination_encoded)]:
+                        observed = connection.execute("SELECT metadata FROM entries WHERE inventory=? AND path=?", (label, relative)).fetchone()
+                        if observed is None or json.loads(observed[0]) != json.loads(encoded):
+                            write_json(errors, dict(path=relative, inventory=label,
+                                classification="SOURCE_CHANGED_DURING_COPY" if label == "source-after" else "WRITE_ERROR",
+                                verified_metadata=json.loads(encoded), final_metadata=json.loads(observed[0]) if observed else None))
+                            mismatches += 1
             summary["final_identity_mismatches"] = mismatches
             if not mismatches:
                 summary["status"] = "TESTED"
