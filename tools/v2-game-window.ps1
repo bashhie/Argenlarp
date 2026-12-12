@@ -11,6 +11,9 @@ param(
     [int]$Height=760
 )
 $ErrorActionPreference='Stop'
+$outputPath=[IO.Path]::GetFullPath($Output)
+if(Test-Path -LiteralPath $outputPath){throw 'Capture evidence already exists; choose another output'}
+if(Test-Path -LiteralPath ($outputPath+'.jsonl')){throw 'Capture metadata already exists; choose another output'}
 $game=Get-Process -Id $GameProcess
 if($game.Path -ne $ExpectedExe){throw 'PID no longer belongs to the selected test executable.'}
 Add-Type -AssemblyName System.Drawing
@@ -124,7 +127,20 @@ $bitmap=New-Object Drawing.Bitmap $rect.Right,$rect.Bottom
 $graphics=[Drawing.Graphics]::FromImage($bitmap)
 try{
  $graphics.CopyFromScreen($point.X,$point.Y,0,0,$bitmap.Size)
- $bitmap.Save($Output,[Drawing.Imaging.ImageFormat]::Png)
+ $captureStream=[IO.File]::Open($outputPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+ try{$bitmap.Save($captureStream,[Drawing.Imaging.ImageFormat]::Png);$captureStream.Flush($true)}
+ finally{$captureStream.Dispose()}
 }finally{$graphics.Dispose();$bitmap.Dispose()}
-[pscustomobject]@{at=[DateTimeOffset]::Now.ToString('o');pid=$GameProcess;hwnd=$window.ToInt64();action=$Action;capture=$Output;keys=$Keys;foreground=$true;width=$rect.Right;height=$rect.Bottom}|ConvertTo-Json -Compress|Add-Content -LiteralPath ($Output+'.jsonl')
+$record=[pscustomobject]@{at=[DateTimeOffset]::Now.ToString('o');pid=$GameProcess;hwnd=$window.ToInt64();action=$Action;
+ capture=$outputPath;sha256=(Get-FileHash -LiteralPath $outputPath).Hash.ToLowerInvariant();
+ executable=$game.Path;executableSha256=(Get-FileHash -LiteralPath $game.Path).Hash.ToLowerInvariant();
+ processStartedUtc=$game.StartTime.ToUniversalTime().ToString('o');
+ captureMethod='Windows client rectangle CopyFromScreen; display compositor output';
+ keys=$Keys;mouseX=$MouseX;mouseY=$MouseY;holdMs=$HoldMs;foreground=$true;width=$rect.Right;height=$rect.Bottom}
+$metadataStream=[IO.File]::Open($outputPath+'.jsonl',[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+try{
+ $encoded=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress)+[Environment]::NewLine)
+ $metadataStream.Write($encoded,0,$encoded.Length)
+ $metadataStream.Flush($true)
+}finally{$metadataStream.Dispose()}
 Write-Output $Output
