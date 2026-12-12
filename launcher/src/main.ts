@@ -658,6 +658,8 @@ async function handleAction(name: string): Promise<void> {
             fgBackend: 'default',
             dlssPreset: 'default',
             logLevel: 'info',
+            recordingMode: 'default',
+            collectTelemetry: false,
             titleArgs: [],
           }
           s.config.preferences = {

@@ -46,8 +46,11 @@ def assemble(source, executable, dependencies, compiled, output):
     for marker in [f'ARGENLARP-PERFORMANCE:{commit};', f'ARGENLARP-INTEGRATION:{PATCH};', f'VODKA-BUILD-ID:argenlarp-{commit[:12]};']:
         if marker.encode() not in data:
             raise ValueError('Executable does not identify this exact source: '+marker)
+    baseline = commit == '727a66869af3d928bceea976643f4b651062d127'
+    runtime_version = '0.5.4' if baseline else '0.6.0'
+    upstream = '901ec6ca149c3440dbd732abfc98f64d00438ffe' if baseline else UPSTREAM
     version = subprocess.check_output([str(executable), '--version'], text=True).strip()
-    if version != 'argenlarp 0.6.0+argenlarp.perf-dev':
+    if version != f'argenlarp {runtime_version}+argenlarp.perf-dev':
         raise ValueError('Unexpected CLI identity: '+version)
     if output.exists() or output.is_relative_to(source):
         raise ValueError('Use a new staging directory outside source')
@@ -73,8 +76,8 @@ def assemble(source, executable, dependencies, compiled, output):
     (output/'shader-replace').mkdir()
     for file in shaders:
         shutil.copy2(file, output/'shader-replace'/file.name)
-    manifest = dict(configuration_schema=1, runtime_provider='vodka', runtime_version='0.6.0',
-        runtime_commit=UPSTREAM, runtime_tag='v0.6.0', source_commit=commit, source_tree=tree,
+    manifest = dict(configuration_schema=1, runtime_provider='vodka', runtime_version=runtime_version,
+        runtime_commit=upstream, runtime_tag='v'+runtime_version, source_commit=commit, source_tree=tree,
         runtime_executable='argenlarp.exe', runtime_sha256=sha(output/'argenlarp.exe'), cli_version=version,
         target_architecture='x86_64-pc-windows-msvc', origin='derived-source-build',
         build_id='argenlarp-'+commit[:12], integration_patch_sha256=PATCH, f10_integration=True,

@@ -11,6 +11,14 @@ files have been retained. Credit remains with VODKA's contributors for the
 original launcher implementation and with ARGENLARP's contributors for the
 adaptations.
 
+The 2026-12-11 engineering continuation also adapts VODKA v0.6.0,
+`88d765f726927340520885a15d95ec960cc3e2ce`: locale tables, launcher localization,
+16:10 settings schema, retention/banner controls and INI-only Frame Warp handling.
+`argenlarp-integration/runtime-extreme/vendor-provenance.json` records the exact
+upstream inputs. ArgenLARP's existing appearance, profiles, controls and executable
+names remain its own. The new launcher binds the reviewed derived source revision
+and its runtime hash; this notice does not certify gameplay or a release.
+
 Significant adaptations:
 
 | Component | Source and changes |

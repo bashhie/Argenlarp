@@ -92,7 +92,16 @@ pub fn runtime_dir(exe: &Path) -> Result<PathBuf> {
 /// Side-effect-free command construction: paths and user arguments never pass
 /// through cmd.exe, PowerShell or a shell string.
 pub fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
-    let plan = compatibility::plan(config, root, kind)?;
+    prepare_command_with_capture(config, root, kind, None)
+}
+
+fn prepare_command_with_capture(config: &Config, root: &Path, kind: Kind, capture: Option<&Path>) -> Result<Command> {
+    let mut plan = compatibility::plan(config, root, kind)?;
+    if let Some(path) = capture {
+        ensure!(kind == Kind::Play && config.launch.collect_telemetry && path.is_absolute(), "Invalid capture request");
+        let at = plan.arguments.iter().position(|arg| arg == "--").unwrap_or(plan.arguments.len());
+        plan.arguments.splice(at..at, ["--performance-output".into(), path.as_os_str().to_owned()]);
+    }
     let executable = if config.paths.larp_exe.is_file() {
         crate::vodka::resolve(&config.paths.larp_exe)?
     } else {
@@ -425,18 +434,15 @@ impl Runner {
         }
         crate::diagnostics::runtime_version(&config)?;
         compatibility::plan(&config, &root, kind)?.ensure_supported()?;
-        let mut cmd = prepare_command(&config, &root, kind)?;
-        if kind == Kind::Play && config.launch.collect_telemetry {
+        let capture = if kind == Kind::Play && config.launch.collect_telemetry {
             let folder = base.join("profiles");
             fs::create_dir_all(&folder)?;
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos();
-            cmd.env(
-                "LARP_PROFILE_CSV",
-                folder.join(format!("runtime-{stamp}.csv")),
-            );
-        }
+            Some(folder.join(format!("runtime-{stamp}")))
+        } else { None };
+        let mut cmd = prepare_command_with_capture(&config, &root, kind, capture.as_deref())?;
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         ensure!(
             active.child.is_none(),
@@ -724,6 +730,27 @@ fn close_windows(_: u32) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capture_arguments_precede_title_arguments_and_recording_modes_reach_the_runtime() {
+        let mut c = Config::default();
+        c.paths.larp_exe = "C:/Runtime/argenlarp.exe".into();
+        c.launch.title_args = vec!["two words".into()];
+        c.launch.collect_telemetry = true;
+        let output = Path::new("C:/Evidence/session with spaces");
+        for (mode, expected) in [("default", None), ("immediate", Some("0")), ("deferred", Some("1"))] {
+            c.launch.recording_mode = mode.into();
+            let plan = compatibility::plan(&c, Path::new("C:/Runtime"), Kind::Play).unwrap();
+            plan.ensure_supported().unwrap();
+            assert_eq!(plan.environment.get("LARP_DEFER_LISTS").and_then(|v| v.to_str()), expected);
+            let command = prepare_command_with_capture(&c, Path::new("C:/Runtime"), Kind::Play, Some(output)).unwrap();
+            let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+            let capture = args.iter().position(|a| a == "--performance-output").unwrap();
+            let title = args.iter().position(|a| a == "--").unwrap();
+            assert_eq!(args[capture+1], output.to_string_lossy());
+            assert!(capture < title);
+            assert_eq!(args[title+1], "two words");
+        }
+    }
     #[test]
     fn argv_and_env_are_separate_and_unsupported_vodka_flags_are_absent() {
         let mut c = Config::default();

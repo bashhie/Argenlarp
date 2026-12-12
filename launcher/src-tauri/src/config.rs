@@ -109,7 +109,7 @@ impl Default for LaunchOptions {
             fg_backend: "default".into(),
             dlss_preset: "default".into(),
             log_level: "info".into(),
-            recording_mode: "immediate".into(),
+            recording_mode: "default".into(),
             collect_telemetry: false,
             title_args: Vec::new(),
             extra: BTreeMap::new(),
@@ -478,7 +478,7 @@ impl Config {
             "Choose a supported log level"
         );
         ensure!(
-            ["immediate", "deferred"].contains(&o.recording_mode.as_str()),
+            ["default", "immediate", "deferred"].contains(&o.recording_mode.as_str()),
             "Unknown recording mode"
         );
         ensure!(

@@ -33,7 +33,7 @@ const sha = async (file) =>
 const exe = path.join(runtime, 'argenlarp.exe')
 const manifest = JSON.parse(await readFile(path.join(runtime, 'runtime-manifest.json'), 'utf8'))
 assert.equal(await sha(exe), manifest.runtime_sha256)
-assert.equal(manifest.runtime_commit, '901ec6ca149c3440dbd732abfc98f64d00438ffe')
+assert.equal(manifest.runtime_commit, '88d765f726927340520885a15d95ec960cc3e2ce')
 assert.equal(manifest.runtime_executable, 'argenlarp.exe')
 assert.equal(manifest.origin, 'derived-source-build')
 assert.equal(manifest.f10_integration, true)
@@ -97,7 +97,7 @@ config.launch = {
   skipIntro: true,
   noMods: true,
   displayMode: 'windowed',
-  recordingMode: 'immediate',
+  recordingMode: 'default',
   collectTelemetry: false,
 }
 config.compatibility = process.env.ARGENLARP_VODKA_LAZY === '1' ? { lazyPipelines: '1' } : {}
@@ -161,15 +161,15 @@ for (const [name, modify] of [
     },
   ],
   [
-    'Reject unsupported ArgenLARP deferred recording',
+    'Reject unknown command recording mode',
     (c) => {
-      c.launch.recordingMode = 'deferred'
+      c.launch.recordingMode = 'unknown'
     },
   ],
   [
-    'Reject unsupported ArgenLARP telemetry',
+    'Reject unknown game locale',
     (c) => {
-      c.launch.collectTelemetry = true
+      c.launch.gameLanguage = 'unknown'
     },
   ],
 ]) {

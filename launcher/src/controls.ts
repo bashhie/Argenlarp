@@ -97,9 +97,10 @@ export const launchSelects: {
   {
     key: 'recordingMode',
     label: 'Command recording',
-    help: 'VODKA manages its command recording. The legacy Deferred extension is unavailable and blocks launch.',
+    help: 'Choose the runtime default, record directly, or prepare command lists on worker threads.',
     options: [
-      ['immediate', 'Immediate (default)'],
+      ['default', 'Runtime default'],
+      ['immediate', 'Immediate'],
       ['deferred', 'Deferred (experimental)'],
     ],
   },
@@ -215,7 +216,7 @@ export const launchToggles: { key: keyof LaunchOptions; label: string; help: str
   {
     key: 'collectTelemetry',
     label: 'Collect runtime CSV telemetry',
-    help: 'Unavailable in this VODKA-derived build. Keep off; native F9 and runtime logs provide diagnostics.',
+    help: 'Record source frames and memory in a new session folder. GPU profiling stays off.',
   },
   {
     key: 'skipIntro',

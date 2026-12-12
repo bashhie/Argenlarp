@@ -146,10 +146,10 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
         Kind::Inspect => plan.arguments.push("config".into()),
         Kind::Play => {
             if o.collect_telemetry {
-                plan.note("collectTelemetry", "BLOCKED", "The selected VODKA release has no ArgenLARP CSV telemetry protocol. Use VODKA F9 and captured runtime logs.", true);
+                plan.note("collectTelemetry", "IMPLEMENTED", "Source-frame CSV capture will use a new session folder under the launcher's profiles directory. GPU timestamp profiling stays off.", false);
             }
-            if o.recording_mode == "deferred" {
-                plan.note("recordingMode", "BLOCKED", "The ArgenLARP deferred-lists extension is unavailable in this VODKA-derived build. Choose the runtime default (Immediate).", true);
+            if o.recording_mode != "default" {
+                plan.env("LARP_DEFER_LISTS", if o.recording_mode == "deferred" { "1" } else { "0" });
             }
             if o.fg_backend != "default" {
                 plan.note("fgBackend", "BLOCKED", "VODKA v0.5.4 selects its own frame-generation backend. Clear the legacy ArgenLARP NGX/Streamline override.", true);
@@ -217,6 +217,10 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
                 }
             }
             if o.game_language != "auto" { plan.env("LARP_GAME_LANGUAGE", &o.game_language); }
+            else if let Some(locale) = settings::legacy_game_language(&settings::read_optional(&plan.settings_path)?) {
+                if locale != "auto" { plan.env("LARP_GAME_LANGUAGE", locale); }
+                plan.note("gameLanguage", "IMPLEMENTED", "The retained language entry supplies the game language. An explicit Game Language selection overrides it.", false);
+            }
             if let Some(mb) = o.kept_mips_mb { plan.env("LARP_KEPT_MIPS_MB", mb.to_string()); }
             // Older VODKA-only INI entries must also be explicit: preserving
             // their text without reporting ignored effects would be misleading.

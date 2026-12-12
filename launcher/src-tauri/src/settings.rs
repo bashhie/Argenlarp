@@ -80,6 +80,24 @@ fn entry(line: &str) -> Option<(&str, &str)> {
     Some((key, value.split([';', '#']).next()?.trim()))
 }
 
+fn legacy_locale(value: &str) -> Option<&'static str> {
+    let lower = value.to_ascii_lowercase();
+    let alias = match lower.as_str() {
+        "default" | "auto" => "auto", "en" => "en-US", "es" => "es-ES", "fr" => "fr-FR",
+        "de" => "de-DE", "it" => "it-IT", "pt" => "pt-BR", "ru" => "ru-RU", "pl" => "pl-PL",
+        "ko" => "ko-KR", "zh" => "zh-CN", _ => value,
+    };
+    crate::config::GAME_LANGUAGES.iter().copied().find(|locale| locale.eq_ignore_ascii_case(alias))
+}
+
+/// Preserve old INI bytes while adapting its final language entry to the native
+/// locale service. Explicit launcher selections remain authoritative.
+pub fn legacy_game_language(text: &str) -> Option<&'static str> {
+    text.trim_start_matches('\u{feff}').lines().filter_map(entry)
+        .filter(|(key, _)| *key == "language").next_back()
+        .and_then(|(_, value)| legacy_locale(value))
+}
+
 fn parse_value(def: &title::Setting, value: &str) -> Option<&'static str> {
     if value.eq_ignore_ascii_case(DEFAULT) {
         return Some(DEFAULT);
@@ -426,6 +444,7 @@ pub fn snapshot(path: &Path) -> Result<Snapshot> {
     let text = read_optional(path)?;
     let warnings = text.trim_start_matches('\u{feff}').lines().filter_map(entry).filter_map(|(key,value)| {
         if value.eq_ignore_ascii_case(DEFAULT) || key == "pipeline_cache_dir"
+            || (key == "language" && legacy_locale(value).is_some())
             || SETTINGS.iter().any(|def| def.key == key && def.ini_only()) { return None; }
         match SETTINGS.iter().find(|d| supported(d) && d.key == key) {
             Some(def) => parse_value(def, value).is_none().then(|| format!("{key}: unsupported stored value '{value}' is preserved and must be reviewed.")),
@@ -465,15 +484,32 @@ pub fn save_checked(path: &Path, changes: &Values, revision: &str) -> Result<Sna
 mod tests {
     use super::*;
     #[test]
+    fn retained_legacy_language_maps_to_native_locale_without_rewriting_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = crate::config::Config::default();
+        c.paths.data_dir = dir.path().to_owned();
+        let file = crate::compatibility::settings_path(&c).unwrap();
+        atomic_write(&file, b"[picture]\nlanguage=es ; retained\nframe_generation=off\n").unwrap();
+        assert!(snapshot(&file).unwrap().warnings.is_empty());
+        let p = crate::compatibility::plan(&c, dir.path(), crate::process::Kind::Play).unwrap();
+        p.ensure_supported().unwrap();
+        assert_eq!(p.environment["LARP_GAME_LANGUAGE"], "es-ES");
+        c.launch.game_language = "es-MX".into();
+        assert_eq!(crate::compatibility::plan(&c, dir.path(), crate::process::Kind::Play).unwrap().environment["LARP_GAME_LANGUAGE"], "es-MX");
+        assert!(fs::read_to_string(&file).unwrap().contains("language=es ; retained"));
+        assert_eq!(legacy_game_language("language=es\nlanguage=auto\n"), Some("auto"));
+        assert_eq!(legacy_game_language("language=es\nlanguage=invalid\n"), None);
+    }
+    #[test]
     fn manual_warp_settings_survive_graphics_edits_and_do_not_block_launch() {
         let dir = tempfile::tempdir().unwrap();
         let file = path(dir.path());
-        let manual = "[layer]\nframe_warp = on ; manual opt-in\nframe_warp_with_fg = off\n[picture]\nframe_rate = 40\n";
+        let manual = "[layer]\nframe_warp = on ; manual opt-in\n[picture]\nframe_rate = 40\n";
         fs::write(&file, manual).unwrap();
         assert!(snapshot(&file).unwrap().warnings.is_empty());
         assert!(definitions().iter().all(|d| !d.key.starts_with("frame_warp")));
         save(&file, &Values::from([("frame_rate".into(), "60".into())])).unwrap();
-        assert!(fs::read_to_string(&file).unwrap().contains("frame_warp = on ; manual opt-in\nframe_warp_with_fg = off"));
+        assert!(fs::read_to_string(&file).unwrap().contains("frame_warp = on ; manual opt-in"));
         assert!(save(&file, &Values::from([("frame_warp".into(), "off".into())])).is_err());
     }
     #[test]
