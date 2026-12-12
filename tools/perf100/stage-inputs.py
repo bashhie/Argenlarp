@@ -55,9 +55,30 @@ def seal(args):
     for member in manifest["dependency_manifest"]:
         if sha(runtime / member["path"]) != member["sha256"]:
             raise ValueError("Reference dependency differs: " + member["path"])
-    shutil.copytree(runtime, output / "runtime")
-    shutil.copytree(args.data.resolve(), output / "data-template")
-    shutil.copy2(args.launcher.resolve(), output / "argenlarp-launcher.exe")
+    for name, source in [("runtime", runtime), ("data-template", args.data.resolve())]:
+        target = output / name
+        if target.exists():
+            if inventory(target) != inventory(source):
+                raise ValueError(f"Existing partial input differs; preserve it and choose a new baseline: {target}")
+        else:
+            shutil.copytree(source, target)
+            if inventory(target) != inventory(source):
+                raise ValueError(f"Copied input failed its content hash comparison: {target}")
+    launcher = args.launcher.resolve()
+    launcher_copy = output / "argenlarp-launcher.exe"
+    if launcher_copy.exists():
+        if sha(launcher_copy) != sha(launcher):
+            raise ValueError(f"Existing launcher differs; preserve it and choose a new baseline: {launcher_copy}")
+    else:
+        shutil.copy2(launcher, launcher_copy)
+    data_arm = output / "data-arm-A"
+    if data_arm.exists():
+        if inventory(data_arm) != inventory(output / "data-template"):
+            raise ValueError("Existing independent data arm differs; preserve it and choose another baseline")
+    else:
+        shutil.copytree(output / "data-template", data_arm)
+        if inventory(data_arm) != inventory(output / "data-template"):
+            raise ValueError("Independent writable data arm failed its hash comparison")
     runtime_files, data = inventory(output / "runtime"), inventory(output / "data-template")
     if runtime_files != inventory(runtime) or data != inventory(args.data.resolve()):
         raise ValueError("Reference copy failed its content hash comparison")
@@ -74,7 +95,13 @@ def seal(args):
         profile="series-s-kbm", output_resolution="1920x1080", frame_generation="off",
         workload_status="BLOCKED", workload_reason="Matched fixed scene, launcher plan and native captures remain required",
         build_configuration=dict(profile="release", target="x86_64-pc-windows-msvc", target_cpu="x86-64-v3", lto="fat", codegen_units=1))
-    (output / "inputs.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    result_path = output / "inputs.json"
+    encoded = json.dumps(result, indent=2) + "\n"
+    if result_path.exists():
+        if result_path.read_text(encoding="utf-8") != encoded:
+            raise ValueError(f"Existing input manifest differs; preserve it: {result_path}")
+    else:
+        result_path.write_text(encoded, encoding="utf-8")
     print(json.dumps({k:v for k,v in result.items() if k not in {"runtime_files", "data"}}))
 
 
