@@ -1,4 +1,5 @@
 export type Values = Record<string, string>
+export type Language = 'en' | 'zh-CN' | 'zh-TW' | 'es' | 'pt-BR' | 'fr' | 'de' | 'ru' | 'it' | 'pl' | 'tr' | 'ko'
 export type Page =
   | 'Dashboard'
   | 'Play'
@@ -30,6 +31,10 @@ export interface LaunchOptions {
   profile: string
   console: string
   skipIntro: boolean
+  autoMinimize: boolean
+  hidePipelineBanner: boolean
+  gameLanguage: string
+  keptMipsMb: number | null
   streamBudget: number | null
   cardBudget: number | null
   perfOverlay: string
@@ -47,6 +52,7 @@ export interface Config {
   paths: Paths
   launch: LaunchOptions
   preferences: {
+    language: Language
     theme: string
     scale: number
     closeBehavior: string

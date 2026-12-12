@@ -1,5 +1,6 @@
 import logo from '../../docs/argenlarp-logo.png'
 import { launchSelects, launchToggles, pathFields } from './controls'
+import { LAUNCHER_LANGUAGES } from './i18n'
 import { quickSettings } from './quick-settings'
 import { runtimePage } from './runtime-page'
 import { bytes, escapeHtml as e } from './state'
@@ -239,7 +240,9 @@ function settings(s: AppState): string {
     .join(
       '',
     )}${(['streamBudget', 'cardBudget'] as const).map((k) => `<div class="field"><div><label for="launch-${k}">${k === 'streamBudget' ? 'Streamed memory budget' : 'Card memory budget'}</label><small>MiB · 1–1048576, or blank for runtime default. Caps memory; does not add capacity.</small></div><input type="number" id="launch-${k}" data-launch="${k}" min="1" max="1048576" step="1" value="${s.config.launch[k] ?? ''}"${s.process.active ? ' disabled' : ''}></div>`).join('')}<div class="field"><div><label for="title-args">Title arguments</label><small>JSON array of strings, passed separately after --. Example: ["argument with spaces"].</small></div><textarea id="title-args" rows="3"${s.process.active ? ' disabled' : ''}>${e(JSON.stringify(s.config.launch.titleArgs))}</textarea></div></section>${configBar(s)}<section class="card"><div class="section-heading"><div><h2>ArgenLARP V2 · ${e(s.boot.appVersion)}</h2><p>Standalone Windows launcher · Tauri 2 · GPL-3.0-or-later</p></div><img src="${logo}" width="150" alt="ArgenLARP"></div><p class="muted">ArgenLARP uses its own runtime CLI, configuration schema and visual identity. Source attribution and third-party notices are included with the product. Includes Archivo by Omnibus-Type under the SIL Open Font License.</p><p class="muted">Automatic update distribution is not configured. Launcher and runtime versions are separate; ${e(s.runtimeVersion ?? 'runtime version has not been checked')}.</p><div class="row" style="margin-top:1rem">${action('source', 'Official repository ↗')}${action('releases', 'Official releases ↗')}${action('reset-preferences', 'Reset launcher preferences…', 'danger', s.process.active || !!s.busy)}</div><small>Preference reset keeps installation paths. Graphics reset is a separate action on the Graphics page.</small></section></div>`
-  return content.replace(
+   const languages = `<div class="field"><div><label for="pref-language">Launcher Language</label><small>Labels without a translation use English.</small></div><select id="pref-language" data-pref="language">${selection(LAUNCHER_LANGUAGES.map(([code, label]) => [code, label]), p.language)}</select></div>`
+   const retention = `<div class="field"><div><label for="launch-keptMipsMb">Texture Retention Cache Budget (MiB)</label><small>Blank uses the runtime budget. Zero disables retaining unused textures.</small></div><input type="number" id="launch-keptMipsMb" data-launch="keptMipsMb" min="0" max="1048576" step="1" value="${s.config.launch.keptMipsMb ?? ''}"${s.process.active ? ' disabled' : ''}></div>`
+   return content.replace('<h2>Appearance & behavior</h2>', `<h2>Appearance & behavior</h2>${languages}`).replace('<label for="title-args">', `${retention}<label for="title-args">`).replace(
     'Automatic update distribution is not configured.',
     'Official release checks and verified package downloads are available on Updates.',
   )

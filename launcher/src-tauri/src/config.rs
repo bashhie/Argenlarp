@@ -11,6 +11,9 @@ use std::{
 
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
 pub const CONFIG_FILE: &str = "launcher-config.json";
+pub const GAME_LANGUAGES: &[&str] = &["auto", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES", "es-MX",
+    "pt-BR", "pt-PT", "ru-RU", "pl-PL", "ko-KR", "zh-CN", "zh-TW"];
+pub const LAUNCHER_LANGUAGES: &[&str] = &["en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko"];
 
 /// Read only: discovery never adopts or rewrites another launcher's settings.
 pub fn legacy_candidates() -> Vec<PathBuf> {
@@ -68,6 +71,10 @@ pub struct LaunchOptions {
     pub profile: String,
     pub console: String,
     pub skip_intro: bool,
+    pub auto_minimize: bool,
+    pub hide_pipeline_banner: bool,
+    pub game_language: String,
+    pub kept_mips_mb: Option<u64>,
     pub stream_budget: Option<u64>,
     pub card_budget: Option<u64>,
     pub perf_overlay: String,
@@ -89,6 +96,10 @@ impl Default for LaunchOptions {
             profile: "default".into(),
             console: "default".into(),
             skip_intro: false,
+            auto_minimize: true,
+            hide_pipeline_banner: false,
+            game_language: "auto".into(),
+            kept_mips_mb: None,
             stream_budget: None,
             card_budget: None,
             perf_overlay: "default".into(),
@@ -109,6 +120,7 @@ impl Default for LaunchOptions {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
+    pub language: String,
     pub theme: String,
     pub scale: u16,
     pub close_behavior: String,
@@ -123,6 +135,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            language: "en".into(),
             theme: "celeste".into(),
             scale: 100,
             close_behavior: "ask".into(),
@@ -432,6 +445,9 @@ impl Config {
             "Panel opacity must be 80–100 percent"
         );
         let o = &self.launch;
+        ensure!(GAME_LANGUAGES.contains(&o.game_language.as_str()), "Choose a supported game language");
+        ensure!(LAUNCHER_LANGUAGES.contains(&p.language.as_str()), "Choose a supported launcher language");
+        ensure!(o.kept_mips_mb.is_none_or(|v| v <= 1_048_576), "Texture retention must be 0–1048576 MiB");
         ensure!(
             profile_names().contains(&o.profile.as_str()),
             "Choose a supported launcher profile"

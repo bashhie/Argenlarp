@@ -1,0 +1,27 @@
+{
+  "upstream_commit": "88d765f726927340520885a15d95ec960cc3e2ce",
+  "historical_pin": "901ec6ca149c3440dbd732abfc98f64d00438ffe",
+  "license": "GPL-3.0-or-later",
+  "inputs": [
+    {
+      "source": "crates/larp-game/src/settings.rs",
+      "destination": "argenlarp-integration/runtime-extreme/settings.rs",
+      "sha256": "e195ce1508a40ce38d66d034efc788d6ee4618ff0f2135769b3beef8631deacf"
+    },
+    {
+      "source": "launcher/src/locales/extra.ts",
+      "destination": "launcher/src/locales/extra.ts",
+      "sha256": "e8e9d3ef1e6040b87c7182c963cf6063e14fd65cf9ab0fa0f6215301e9af7cad"
+    },
+    {
+      "source": "launcher/src/locales/zh-CN.ts",
+      "destination": "launcher/src/locales/zh-CN.ts",
+      "sha256": "3cf6e4a602f96244bb32dc6b20d87b30695381e9b577dad4c3dec933fcaf8c86"
+    },
+    {
+      "source": "launcher/src/i18n.ts",
+      "destination": "launcher/src/i18n.ts",
+      "sha256": "97cf26f03fb63ff939aa6a9037a74d80d8dc9fb3ac0a9052436b334de54aa37f"
+    }
+  ]
+}

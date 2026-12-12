@@ -179,8 +179,30 @@ export const launchSelects: {
       ['debug', 'Debug'],
     ],
   },
+  {
+    key: 'gameLanguage',
+    label: 'Game Language',
+    help: 'Choose the game text and subtitle language. System Default follows Windows.',
+    options: [
+      ['auto', 'System Default'], ['en-US', 'English'], ['fr-FR', 'Français'],
+      ['de-DE', 'Deutsch'], ['it-IT', 'Italiano'], ['es-ES', 'Español (España)'],
+      ['es-MX', 'Español (Latinoamérica)'], ['pt-BR', 'Português (Brasil)'],
+      ['pt-PT', 'Português (Portugal)'], ['ru-RU', 'Русский'], ['pl-PL', 'Polski'],
+      ['ko-KR', '한국어'], ['zh-CN', '简体中文'], ['zh-TW', '繁體中文'],
+    ],
+  },
 ]
 export const launchToggles: { key: keyof LaunchOptions; label: string; help: string }[] = [
+  {
+    key: 'autoMinimize',
+    label: 'Minimize Launcher While Playing',
+    help: 'Minimize after the game window starts; restore when the game exits.',
+  },
+  {
+    key: 'hidePipelineBanner',
+    label: 'Hide Compiling Pipelines Banner',
+    help: 'Hide compilation progress while background preparation continues.',
+  },
   {
     key: 'collectTelemetry',
     label: 'Collect runtime CSV telemetry',

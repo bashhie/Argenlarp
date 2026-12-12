@@ -208,6 +208,7 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
             }
             for (key, value) in [
                 ("LARP_SKIP_INTRO", o.skip_intro),
+                ("LARP_HIDE_PIPELINE_BANNER", o.hide_pipeline_banner),
                 ("LARP_D3D12_DRED", o.dred),
                 ("LARP_NO_MODS", o.no_mods),
             ] {
@@ -215,6 +216,8 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
                     plan.env(key, "1");
                 }
             }
+            if o.game_language != "auto" { plan.env("LARP_GAME_LANGUAGE", &o.game_language); }
+            if let Some(mb) = o.kept_mips_mb { plan.env("LARP_KEPT_MIPS_MB", mb.to_string()); }
             // Older VODKA-only INI entries must also be explicit: preserving
             // their text without reporting ignored effects would be misleading.
             let stored = settings::inherited_values(&plan.settings_path)?;

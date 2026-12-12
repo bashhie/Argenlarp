@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 #[allow(dead_code, unused_imports)]
 #[rustfmt::skip]
-#[path = "../../../upstream/vodka/crates/larp-game/src/settings.rs"]
+#[path = "../../../argenlarp-integration/runtime-extreme/settings.rs"]
 pub(crate) mod title;
 pub use title::{Page, SETTINGS};
 
@@ -21,7 +21,7 @@ pub const DEFAULT: &str = "default";
 // Include the original advanced option set. Its runtime schema explicitly marks
 // host effects as untested; the desktop must not hide or claim to verify them.
 fn supported(def: &&title::Setting) -> bool {
-    !UNAVAILABLE_SETTINGS.contains(&def.key)
+    !def.ini_only() && !UNAVAILABLE_SETTINGS.contains(&def.key)
 }
 const UNAVAILABLE_SETTINGS: &[&str] = &[
     "desired_fps",

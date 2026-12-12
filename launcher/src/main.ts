@@ -10,6 +10,7 @@ import { presetValues } from './quick-settings'
 import { runtimeProgress } from './runtime-page'
 import { frontendSession } from './session'
 import { settingFeedback } from './setting-feedback'
+import { setLanguage, translateTree } from './i18n'
 import { appendLogs, escapeHtml as e } from './state'
 import type {
   AppState,
@@ -72,6 +73,7 @@ let previousPage: Page | undefined
 let previousMarkup = ''
 
 function render(animate = false, keyboard = false): void {
+  setLanguage(s.config.preferences.language)
   const scroll = document.querySelector('main')?.scrollTop ?? 0
   const active = document.activeElement as HTMLElement | null
   const selector = active?.id
@@ -113,6 +115,7 @@ function render(animate = false, keyboard = false): void {
   root.setAttribute('aria-busy', String(Boolean(s.busy)))
   document.querySelector('main')!.scrollTop = scroll
   drawNotice()
+  translateTree(root)
   if (selector) document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
   if (animate) enterPage(root.querySelector<HTMLElement>('#page')!, keyboard)
 }
@@ -642,6 +645,10 @@ async function handleAction(name: string): Promise<void> {
             profile: 'default',
             console: 'default',
             skipIntro: false,
+            autoMinimize: true,
+            hidePipelineBanner: false,
+            gameLanguage: 'auto',
+            keptMipsMb: null,
             streamBudget: null,
             cardBudget: null,
             perfOverlay: 'default',
@@ -656,6 +663,7 @@ async function handleAction(name: string): Promise<void> {
           s.config.preferences = {
             ...s.config.preferences,
             theme: 'celeste',
+            language: 'en',
             scale: 100,
             closeBehavior: 'ask',
             diskLogging: true,
