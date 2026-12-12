@@ -28,10 +28,12 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--retries", type=int, default=2)
     parser.add_argument("--resume-from", type=Path, help="Prior inventory.sqlite3 with verified file identities")
+    parser.add_argument("--journal-directory", type=Path, help="New metadata journal directory on a faster disk; final journal is verified in evidence")
     args = parser.parse_args()
     result = reconcile(args.seed, args.arm, args.evidence,
         repair=not args.read_only and not args.inventory_only,
         preserve_incomplete=args.preserve_incomplete, workers=args.workers,
-        retries=args.retries, resume_from=args.resume_from, inventory_only=args.inventory_only)
+        retries=args.retries, resume_from=args.resume_from, inventory_only=args.inventory_only,
+        journal_directory=args.journal_directory)
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result["status"] == "TESTED" else 1)

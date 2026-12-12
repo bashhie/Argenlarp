@@ -93,6 +93,7 @@ def database(path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(path, uri=True)
     connection.execute("PRAGMA cache_size=-8192")
     connection.execute("PRAGMA temp_store=FILE")
+    connection.execute("PRAGMA synchronous=FULL")
     connection.executescript("""
         CREATE TABLE IF NOT EXISTS entries (
             inventory TEXT NOT NULL, path TEXT NOT NULL, normalized TEXT NOT NULL,

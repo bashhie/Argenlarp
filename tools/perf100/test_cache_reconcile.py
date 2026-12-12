@@ -105,6 +105,13 @@ class CacheReconciliationTests(unittest.TestCase):
         self.assertEqual(result["status"], "TESTED")
         self.assertEqual(result["files"], 2)
 
+    def test_external_metadata_journal_is_published_and_hash_verified(self):
+        (self.seed / "file").write_bytes(b"source")
+        result = self.run_copy(repair=True, journal_directory=self.root / "journal")
+        self.assertEqual(result["status"], "TESTED")
+        self.assertEqual(inv.hash_stable(self.root / "evidence/inventory.sqlite3")[0], result["journal_sha256"])
+        self.assertEqual((self.root / "journal/inventory.sqlite3").read_bytes(), (self.root / "evidence/inventory.sqlite3").read_bytes())
+
     def test_reuse_is_bound_to_exact_source_and_destination_identity(self):
         (self.seed / "file").write_bytes(b"aaaa")
         self.run_copy(repair=True)

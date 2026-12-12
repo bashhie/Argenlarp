@@ -165,7 +165,8 @@ def process_file(seed, arm, evidence, relative, source_meta, destination_meta,
 
 
 def reconcile(seed, arm, evidence, *, repair=False, preserve_incomplete=False,
-              workers=4, retries=2, resume_from=None, inventory_only=False):
+              workers=4, retries=2, resume_from=None, inventory_only=False,
+              journal_directory=None):
     if not 1 <= workers <= 8 or not 0 <= retries <= 5:
         raise ValueError("workers must be 1..8 and retries 0..5")
     seed, arm, evidence = roots(seed, arm, evidence)
@@ -177,11 +178,22 @@ def reconcile(seed, arm, evidence, *, repair=False, preserve_incomplete=False,
         else:
             raise NotADirectoryError(arm)
     evidence.mkdir(parents=True)
-    connection = database(evidence / "inventory.sqlite3")
+    journal = evidence / "inventory.sqlite3"
+    if journal_directory:
+        _, _, directory = roots(seed, arm, journal_directory)
+        directory.mkdir(parents=True, exist_ok=False)
+        journal = directory / "inventory.sqlite3"
+    connection = database(journal)
     started = datetime.now(timezone.utc).isoformat()
     try:
         summary = dict(status="BLOCKED", seed=str(seed), arm=str(arm), started_utc=started,
-            exclusions=[], workers=workers, pending_limit=workers * 4, retry_limit=retries)
+            exclusions=[], workers=workers, pending_limit=workers * 4, retry_limit=retries,
+            working_journal=str(journal), source_commit=None)
+        import subprocess
+        try:
+            summary["source_commit"] = subprocess.check_output(["git", "-C", str(Path(__file__).resolve().parents[2]), "rev-parse", "HEAD"], text=True).strip()
+        except (OSError, subprocess.CalledProcessError):
+            pass
         for label, root in [("source-before", seed), ("destination-before", arm)]:
             summary[label] = inventory(connection, label, root)
             summary[label + "_sha256"] = export_inventory(connection, label, evidence / (label + ".jsonl"))
@@ -257,13 +269,19 @@ def reconcile(seed, arm, evidence, *, repair=False, preserve_incomplete=False,
                         else:
                             counts["failed"] += 1
                             connection.execute("DELETE FROM verified WHERE path=?", (row["path"],))
-                    connection.commit()
+                    # FULL transactions remain durable. Bound journal commits to
+                    # at most 1024 completed files instead of seeking the disk
+                    # for every 16-file queue batch; interruption rechecks the
+                    # bounded uncommitted tail rather than trusting it.
+                    if (counts["verified"] + counts["failed"]) % 1024 == 0:
+                        connection.commit()
                     report.flush()
                     if cancellation.is_set():
                         raise CacheFailure("READ_ERROR", "Cancelled safely; verified journal and partials preserved", "CANCELLED")
                     if counts["verified"] and counts["verified"] % 1024 == 0:
                         print(json.dumps(dict(progress=counts, total=summary["source-before"]["files"])), flush=True)
         summary.update(counts)
+        connection.commit()
         for event, handler in previous_handlers.items():
             signal.signal(event, handler)
         previous_handlers.clear()
@@ -296,6 +314,13 @@ def reconcile(seed, arm, evidence, *, repair=False, preserve_incomplete=False,
             if not mismatches:
                 summary["status"] = "TESTED"
         summary["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        if journal_directory:
+            target_journal = evidence / "inventory.sqlite3"
+            with target_journal.open("xb") as outgoing, journal.open("rb") as incoming:
+                shutil.copyfileobj(incoming, outgoing, 1024 * 1024)
+            if hash_stable(target_journal)[0] != hash_stable(journal)[0]:
+                raise CacheFailure("WRITE_ERROR", "Published journal failed integrity comparison")
+        summary["journal_sha256"] = hash_stable(evidence / "inventory.sqlite3")[0]
         with (evidence / "result.json").open("x", encoding="utf-8") as stream:
             json.dump(summary, stream, indent=2)
         return summary
