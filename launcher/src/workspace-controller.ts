@@ -42,6 +42,8 @@ export function workspaceController(ctx: Context) {
     'reset-accent',
     'check-updates',
     'import-saves',
+    'import-save-folder',
+    'refresh-saves',
     'export-saves',
     'recover-saves',
   ])
@@ -50,6 +52,11 @@ export function workspaceController(ctx: Context) {
   }
   const refreshHistory = async () => {
     ctx.state().history = await api<HistoryEntry[]>('launch_history')
+  }
+  const refreshSaves = async () => {
+    const s = ctx.state()
+    s.saves = undefined
+    s.saves = await api('list_saves', { config: s.config })
   }
   const changeConfig = async (change: (config: Config) => void) => {
     const s = ctx.state(),
@@ -138,6 +145,7 @@ export function workspaceController(ctx: Context) {
       ),
     refreshHistory,
     refreshBackups,
+    refreshSaves,
     async click(target: HTMLButtonElement): Promise<boolean> {
       const s = ctx.state()
       if (target.dataset.location) {
@@ -205,29 +213,39 @@ export function workspaceController(ctx: Context) {
     async action(name: string): Promise<boolean> {
       const s = ctx.state()
       switch (name) {
+        case 'refresh-saves':
+          await ctx.task('Reading installed saves…', refreshSaves)
+          return true
+        case 'import-save-folder':
         case 'import-saves': {
           if (s.process.active) throw new Error('Close the game before importing saves.')
+          const folder = name === 'import-save-folder'
           const path = await open({
-            title: 'Import Save (.ZIP)',
+            title: folder ? 'Select an XGameSave saves folder' : 'Import Save (.ZIP)',
             multiple: false,
-            filters: [{ name: 'Save backup', extensions: ['zip'] }],
+            directory: folder,
+            ...(folder ? {} : { filters: [{ name: 'Save backup', extensions: ['zip'] }] }),
           })
           if (!path || Array.isArray(path)) return true
-          let preview!: {
-            supported: boolean
-            reason: string | null
-            titleId: string
-            destination: string
-            archiveSha256: string
-            targetRevision: string
-            existingFiles: number
-            files: { path: string; bytes: number }[]
-            bytes: number
-            profiles: string[]
-          }
+          let preview:
+            | {
+                supported: boolean
+                reason: string | null
+                titleId: string
+                destination: string
+                archiveSha256: string
+                targetRevision: string
+                existingFiles: number
+                files: { path: string; bytes: number }[]
+                bytes: number
+                profiles: string[]
+                sourceFormat: string
+              }
+            | undefined
           await ctx.task('Validating save backup…', async () => {
             preview = await api('preview_save_zip', { config: s.config, path })
           })
+          if (!preview) return true
           if (!preview.supported) {
             await ctx.confirm(
               'Save archive preview',
@@ -236,7 +254,8 @@ export function workspaceController(ctx: Context) {
             )
             return true
           }
-          const detail = `Game: ${preview.titleId}\nDestination: ${preview.destination}\nProfiles / containers: ${preview.profiles.join(', ')}\nArchive: ${preview.files.length} files, ${preview.bytes} bytes\nExisting destination: ${preview.existingFiles} files. The entire save directory will be replaced; the previous directory is retained in .argenlarp-save-backups.\n\n${preview.files.map((f) => `${f.path} (${f.bytes} bytes)`).join('\n')}`
+          const verified = preview
+          const detail = `Source: ${verified.sourceFormat}\nGame: ${verified.titleId}\nDestination: ${verified.destination}\nProfiles / containers: ${verified.profiles.join(', ')}\nArchive: ${verified.files.length} files, ${verified.bytes} bytes\nExisting destination: ${verified.existingFiles} files. The entire save directory will be replaced; the previous directory is retained in .argenlarp-save-backups.\n\n${verified.files.map((f) => `${f.path} (${f.bytes} bytes)`).join('\n')}`
           if (
             !(await ctx.confirm('Replace saves with this verified backup?', detail, 'Back up & import saves'))
           )
@@ -247,14 +266,15 @@ export function workspaceController(ctx: Context) {
               {
                 config: s.config,
                 path,
-                archiveSha256: preview.archiveSha256,
-                targetRevision: preview.targetRevision,
+                archiveSha256: verified.archiveSha256,
+                targetRevision: verified.targetRevision,
                 confirmed: true,
               },
             )
             ctx.notify(
               `Imported ${result.files} save files into ${result.destination}. Recovery backup: ${result.backup}`,
             )
+            await refreshSaves()
           })
           return true
         }
@@ -282,6 +302,7 @@ export function workspaceController(ctx: Context) {
           ) {
             await ctx.task('Recovering previous saves…', async () => {
               const result = await api<string>('recover_save_import', { config: s.config, confirmed: true })
+              await refreshSaves()
               ctx.notify(`Save recovery complete: ${result}`)
             })
           }

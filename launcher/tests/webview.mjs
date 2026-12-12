@@ -91,6 +91,7 @@ export async function launchWebview(exe, home, extraEnv = {}) {
       browser,
       page,
       ownedPids,
+      endpoint: endpoint.webSocketDebuggerUrl,
       async close() {
         await page
           .evaluate(() => window.__TAURI_INTERNALS__.invoke('confirm_close', { stop: false }))

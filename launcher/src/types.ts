@@ -326,6 +326,13 @@ export interface AppState {
   setupFilter?: string
   history?: HistoryEntry[]
   configBackups?: ConfigBackup[]
+  saves?: {
+    titleId: string
+    destination: string
+    files: { path: string; bytes: number }[]
+    containers: string[]
+    recoveryRequired: boolean
+  }
   recordingShortcut?: string
   releases?: Release[]
   includePrereleases?: boolean

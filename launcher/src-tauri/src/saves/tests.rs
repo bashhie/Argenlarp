@@ -10,7 +10,7 @@ fn target(root: &Path) -> Target {
 fn seed(target: &Target, data: &[u8]) {
     let dir = target
         .saves()
-        .join("0009000000000001/service/slot~0123456789abcdef/v1");
+        .join("0009000000000001/service/slot~6a771618f6fe31d1/v1");
     fs::create_dir_all(&dir).unwrap();
     let mut manifest = Vec::new();
     for s in ["slot", "Slot one", "blob"] {
@@ -71,7 +71,7 @@ fn valid_export_preview_import_preserves_previous_saves() {
 
 #[test]
 fn failures_at_each_swap_boundary_restore_original_data() {
-    for failure in ["after-backup", "after-install"] {
+    for failure in ["after-staging", "after-backup", "after-install"] {
         let temp = tempfile::tempdir().unwrap();
         let (target, path) = archive(temp.path());
         seed(&target, b"keep this original");
@@ -198,7 +198,7 @@ fn missing_manifest_is_preview_only_and_case_duplicates_are_refused() {
     let target = target(temp.path());
     let path = temp.path().join("legacy.zip");
     raw_zip(&path, &[("save.dat", b"legacy")]);
-    assert!(!preview_at(&target, &path).unwrap().supported);
+    assert!(preview_at(&target, &path).is_err());
     let duplicate = temp.path().join("duplicate.zip");
     raw_zip(&duplicate, &[("save.dat", b"one"), ("SAVE.dat", b"two")]);
     assert!(open_archive(&duplicate).is_err());
@@ -263,19 +263,8 @@ fn corrupt_container_manifest_never_replaces_live_saves() {
     let mut members = vec![(MANIFEST, json.as_slice())];
     members.extend(owned.iter().map(|(p, d)| (p.as_str(), d.as_slice())));
     raw_zip(&bad, &members);
-    let preview = preview_at(&target, &bad).unwrap();
     let before = walk(&target.saves()).unwrap();
-    assert!(
-        import_at(
-            &target,
-            &bad,
-            &preview.archive_sha256,
-            &preview.target_revision,
-            true,
-            |_| Ok(())
-        )
-        .is_err()
-    );
+    assert!(preview_at(&target, &bad).is_err());
     assert_eq!(walk(&target.saves()).unwrap(), before);
 }
 
@@ -298,4 +287,202 @@ fn decompression_bombs_and_links_are_refused() {
         .unwrap();
     zip.finish().unwrap();
     assert!(open_archive(&link).is_err());
+}
+
+#[test]
+fn native_xgamesave_zip_is_importable_without_a_launcher_manifest() {
+    let temp = tempfile::tempdir().unwrap();
+    let (target, _) = archive(temp.path());
+    let files = walk(&target.saves()).unwrap();
+    let native = temp.path().join("native saves.zip");
+    let owned: Vec<_> = files
+        .iter()
+        .map(|entry| {
+            (
+                format!("7952987A/saves/{}", entry.path),
+                fs::read(target.saves().join(&entry.path)).unwrap(),
+            )
+        })
+        .collect();
+    raw_zip(
+        &native,
+        &owned
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect::<Vec<_>>(),
+    );
+    let preview = preview_at(&target, &native).unwrap();
+    assert!(
+        preview.supported,
+        "Native runtime saves cannot be imported: {:?}",
+        preview.reason
+    );
+    let source_bytes = fs::read(&native).unwrap();
+    seed(&target, b"older live save");
+    let preview = preview_at(&target, &native).unwrap();
+    let imported = import_at(
+        &target,
+        &native,
+        &preview.archive_sha256,
+        &preview.target_revision,
+        true,
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(walk(&target.saves()).unwrap(), files);
+    assert_eq!(fs::read(native).unwrap(), source_bytes);
+    assert!(imported.backup.join("original").is_dir());
+}
+
+#[test]
+fn container_folder_must_match_the_runtime_name_hash() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = target(temp.path());
+    seed(&target, b"fixture");
+    let provider = target.saves().join("0009000000000001/service");
+    fs::rename(
+        provider.join("slot~6a771618f6fe31d1"),
+        provider.join("slot~0123456789abcdef"),
+    )
+    .unwrap();
+    let files = walk(&target.saves()).unwrap();
+    assert!(
+        validate_containers(&target.saves(), &files).is_err(),
+        "The runtime ignores this incorrectly hashed container, but the launcher accepts it"
+    );
+}
+
+#[test]
+fn folder_import_handles_unicode_spaces_and_long_windows_paths_without_touching_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut source_base = temp.path().join("Partidas de José 日本語");
+    for _ in 0..5 {
+        source_base = source_base.join("a long source directory with spaces 1234567890");
+    }
+    let source = target(&source_base);
+    seed(&source, b"source stays intact");
+    let destination = target(&temp.path().join("destination"));
+    seed(&destination, b"previous save");
+    let original = walk(&source.saves()).unwrap();
+    let preview = preview_at(&destination, &source.parent).unwrap();
+    assert_eq!(preview.source_format, "XGameSave folder");
+    let imported = import_at(
+        &destination,
+        &source.parent,
+        &preview.archive_sha256,
+        &preview.target_revision,
+        true,
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(walk(&source.saves()).unwrap(), original);
+    assert_eq!(walk(&destination.saves()).unwrap(), original);
+    assert_ne!(walk(&imported.backup.join("original")).unwrap(), original);
+    assert!(
+        preview_at(&destination, &destination.saves()).is_err(),
+        "Self-import must not move the source"
+    );
+    let duplicate = preview_at(&destination, &source.parent).unwrap();
+    assert!(
+        import_at(
+            &destination,
+            &source.parent,
+            &duplicate.archive_sha256,
+            &duplicate.target_revision,
+            false,
+            |_| Ok(())
+        )
+        .is_err()
+    );
+    assert_eq!(walk(&destination.saves()).unwrap(), original);
+}
+
+#[test]
+fn pending_recovery_is_explicit_and_never_triggered_by_another_import() {
+    let temp = tempfile::tempdir().unwrap();
+    let (target, archive) = archive(temp.path());
+    let journal = target.parent.join(JOURNAL);
+    fs::write(&journal, b"retain this pending journal").unwrap();
+    assert!(import_at(&target, &archive, "", "", true, |_| Ok(())).is_err());
+    assert_eq!(fs::read(journal).unwrap(), b"retain this pending journal");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_sharing_denial_preserves_original_and_reports_the_source_path() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let (target, archive) = archive(temp.path());
+    let before = walk(&target.saves()).unwrap();
+    let original_archive = fs::read(&archive).unwrap();
+    let lock = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&archive)
+        .unwrap();
+    let error = format!("{:#}", preview_at(&target, &archive).err().unwrap());
+    assert!(
+        error.contains("cannot be opened") && error.contains("backup.zip"),
+        "{error}"
+    );
+    drop(lock);
+    assert_eq!(walk(&target.saves()).unwrap(), before);
+    assert_eq!(fs::read(archive).unwrap(), original_archive);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_acl_write_denial_never_changes_live_saves_or_import_source() {
+    use std::process::Command;
+    let temp = tempfile::tempdir().unwrap();
+    let (target, archive) = archive(temp.path());
+    let preview = preview_at(&target, &archive).unwrap();
+    let before = walk(&target.saves()).unwrap();
+    let source = fs::read(&archive).unwrap();
+    let backups = target.parent.join(BACKUPS);
+    fs::create_dir(&backups).unwrap();
+    let who = Command::new("whoami").output().unwrap();
+    assert!(who.status.success());
+    let user = String::from_utf8(who.stdout).unwrap().trim().to_owned();
+    struct RestoreAcl(PathBuf, String);
+    impl Drop for RestoreAcl {
+        fn drop(&mut self) {
+            let status = Command::new("icacls")
+                .arg(&self.0)
+                .args(["/remove:d", &self.1])
+                .output()
+                .unwrap();
+            assert!(
+                status.status.success(),
+                "Restore the disposable test directory ACL"
+            );
+        }
+    }
+    let denied = Command::new("icacls")
+        .arg(&backups)
+        .args(["/deny", &format!("{user}:(OI)(CI)(W)")])
+        .output()
+        .unwrap();
+    assert!(
+        denied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&denied.stderr)
+    );
+    let restore = RestoreAcl(backups, user);
+    let result = import_at(
+        &target,
+        &archive,
+        &preview.archive_sha256,
+        &preview.target_revision,
+        true,
+        |_| Ok(()),
+    );
+    drop(restore);
+    assert!(
+        result.is_err(),
+        "Actual Windows ACL denial must reject the import"
+    );
+    assert_eq!(walk(&target.saves()).unwrap(), before);
+    assert_eq!(fs::read(archive).unwrap(), source);
+    assert!(!target.parent.join(JOURNAL).exists());
 }

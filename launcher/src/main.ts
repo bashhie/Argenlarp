@@ -401,6 +401,8 @@ async function navigate(page: Page, keyboard = false): Promise<void> {
   }
   if (page === 'Profiles' && !s.configBackups)
     await task('Reading configuration backups…', workspace.refreshBackups)
+  if (page === 'Save Games' && !s.process.active)
+    await task('Reading installed saves…', workspace.refreshSaves)
 }
 async function refreshRuntimes(): Promise<void> {
   s.packages = await api<RuntimePackage[]>('runtime_packages', { config: s.config })

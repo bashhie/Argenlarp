@@ -206,6 +206,19 @@ async fn import_graphics_profile(path: PathBuf) -> Reply<toolkit::ProfileFile> {
 }
 
 #[tauri::command]
+async fn list_saves(state: State<'_, Launcher>, config: Config) -> Reply<saves::Listing> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let _guard = state.settings_io.lock().unwrap_or_else(|e| e.into_inner());
+        reply((|| {
+            ensure!(!state.runner.busy(), "Close the game before reading saves");
+            saves::ensure_no_legacy_game()?;
+            saves::list(&config)
+        })())
+    }).await.map_err(CommandError::worker)?
+}
+
+#[tauri::command]
 async fn preview_save_zip(
     state: State<'_, Launcher>,
     config: Config,
@@ -792,6 +805,7 @@ fn main() {
             configuration_backups,
             backup_configuration,
             restore_configuration,
+            list_saves,
             preview_save_zip,
             import_save_zip,
             export_save_zip,
