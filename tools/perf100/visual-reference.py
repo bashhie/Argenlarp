@@ -48,34 +48,34 @@ def update_catalog(path: Path, storage: Path, entry: dict) -> dict:
     # Exclusive lock also prevents competing agents from losing each other's rows.
     handle = lock.open("x", encoding="utf-8")
     try:
-            previous = path.read_bytes() if path.exists() else None
-            catalog = json.loads(previous) if previous else dict(schema_version=1, references=[], sources=[])
-            if catalog.get("schema_version") != 1:
-                raise ValueError("Unsupported visual catalog schema")
-            if any(row["id"] == entry["id"] for row in catalog["references"]):
-                raise ValueError("Reference ID already exists; preserve it and use a distinct capture ID")
-            catalog["references"].append(entry)
-            history = storage / "catalog-history"
-            history.mkdir(parents=True, exist_ok=True)
-            if previous:
-                import hashlib
-                archive = history / (hashlib.sha256(previous).hexdigest() + ".json")
-                if not archive.exists():
-                    with archive.open("xb") as stream:
-                        stream.write(previous)
-            encoded = (json.dumps(catalog, indent=2, allow_nan=False) + "\n").encode()
-            fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
-            try:
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(encoded)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                if (path.read_bytes() if path.exists() else None) != previous:
-                    raise ValueError("Catalog changed while registering a reference")
-                os.replace(temporary, path)
-            finally:
-                if Path(temporary).exists():
-                    Path(temporary).unlink()
+        previous = path.read_bytes() if path.exists() else None
+        catalog = json.loads(previous) if previous else dict(schema_version=1, references=[], sources=[])
+        if catalog.get("schema_version") != 1:
+            raise ValueError("Unsupported visual catalog schema")
+        if any(row["id"] == entry["id"] for row in catalog["references"]):
+            raise ValueError("Reference ID already exists; preserve it and use a distinct capture ID")
+        catalog["references"].append(entry)
+        history = storage / "catalog-history"
+        history.mkdir(parents=True, exist_ok=True)
+        if previous:
+            import hashlib
+            archive = history / (hashlib.sha256(previous).hexdigest() + ".json")
+            if not archive.exists():
+                with archive.open("xb") as stream:
+                    stream.write(previous)
+        encoded = (json.dumps(catalog, indent=2, allow_nan=False) + "\n").encode()
+        fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if (path.read_bytes() if path.exists() else None) != previous:
+                raise ValueError("Catalog changed while registering a reference")
+            os.replace(temporary, path)
+        finally:
+            if Path(temporary).exists():
+                Path(temporary).unlink()
     finally:
         handle.close()
         lock.unlink()

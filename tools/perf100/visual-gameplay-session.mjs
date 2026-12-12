@@ -50,7 +50,8 @@ if (action === 'open') {
     config.compatibility.lazyPipelines = '1'
     const settings = await invoke('load_settings', { config })
     assert.match(await readFile(settings.path, 'utf8'), /^frame_generation\s*=\s*off\s*$/m)
-    assert.equal((await invoke('runtime_version', { config })).trim(), manifest.cli_version)
+    assert.equal((await invoke('runtime_version', { config })).trim(),
+      `ArgenLARP F10 · VODKA v${manifest.runtime_version} · ${manifest.runtime_commit.slice(0, 12)} · ${manifest.cli_version}`)
     const installation = await invoke('validate_installation', { config })
     assert.equal(installation.ready, true, installation.message)
     await invoke('save_config', { config })

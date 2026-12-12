@@ -42,6 +42,8 @@ def register(image: Path, manifest_file: Path, launcher: Path, launcher_record: 
              output: Path, evidence: dict) -> dict:
     if output.exists():
         raise FileExistsError("Existing capture identity is preserved")
+    evidence_files = [manifest_file, launcher_record, settings, session_file]
+    retained_hashes = {path: sha(path) for path in evidence_files}
     runtime_identity, product_identity = source_identity(runtime_source), source_identity(product_source)
     manifest = json.loads(manifest_file.read_text(encoding="utf-8-sig"))
     record = json.loads(launcher_record.read_text(encoding="utf-8-sig"))
@@ -97,7 +99,8 @@ def register(image: Path, manifest_file: Path, launcher: Path, launcher_record: 
     # Re-read identity-bearing files before publishing; capture source was frozen.
     if source_identity(runtime_source) != runtime_identity or source_identity(product_source) != product_identity:
         raise ValueError("Candidate source changed during capture registration")
-    if sha(image) != info["sha256"] or sha(runtime) != pins["runtime_sha256"] or sha(launcher) != pins["launcher_sha256"]:
+    if (sha(image) != info["sha256"] or sha(runtime) != pins["runtime_sha256"] or sha(launcher) != pins["launcher_sha256"]
+            or any(sha(path) != digest for path, digest in retained_hashes.items())):
         raise ValueError("Candidate bytes changed during capture registration")
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as stream:
