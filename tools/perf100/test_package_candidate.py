@@ -1,10 +1,12 @@
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import re
 import tempfile
 import unittest
 import zipfile
+from types import SimpleNamespace
 
 SPEC = importlib.util.spec_from_file_location("package_candidate", Path(__file__).with_name("package-candidate.py"))
 package = importlib.util.module_from_spec(SPEC)
@@ -38,6 +40,22 @@ class CandidateArchiveTests(unittest.TestCase):
         self.assertEqual(result["status"], "TESTED")
         self.assertEqual(result["members"], 1)
         self.assertEqual((self.output / "ArgenLARP/README.md").read_bytes(), self.payload)
+
+    def test_source_stage_reads_provenance_instead_of_treating_hashes_as_metadata(self):
+        folder = self.root / "ARGENLARP-SOURCE"
+        folder.mkdir()
+        hashes = {"README.md": hashlib.sha256(self.payload).hexdigest()}
+        manifest = {"product": "ArgenLARP", "sourceCommit": "1" * 40,
+            "files": hashes, "fileSizes": {"README.md": len(self.payload)}}
+        (folder / "SOURCE-MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+        module = SimpleNamespace(make_source=lambda stage: (folder, hashes))
+        actual_folder, actual = package.stage_source_manifest(module, self.root)
+        self.assertEqual(actual_folder, folder)
+        self.assertEqual(actual, manifest)
+        self.assertEqual(actual["files"]["README.md"], hashes["README.md"])
+        module.make_source = lambda stage: (folder, {"unlisted": "0" * 64})
+        with self.assertRaisesRegex(ValueError, "inventory differs"):
+            package.stage_source_manifest(module, self.root)
 
     def test_canonical_path_manifest_duplicates_and_corrupt_members_fail(self):
         for index, name in enumerate(["../outside", "ArgenLARP/CON.txt", "ArgenLARP/name.", "ArgenLARP/a\\b", "Other/README.md"]):

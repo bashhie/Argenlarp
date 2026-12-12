@@ -150,6 +150,16 @@ def runtime_inventory(runtime: Path, pinned: dict) -> dict[str, dict]:
     return result
 
 
+def stage_source_manifest(source_module, stage: Path) -> tuple[Path, dict]:
+    folder, hashes = source_module.make_source(stage)
+    # make_source's second return value is the flat file inventory, whereas
+    # SOURCE-MANIFEST.json carries the provenance and nested inventory.
+    manifest = json.loads((folder / "SOURCE-MANIFEST.json").read_text(encoding="utf-8"))
+    if manifest.get("files") != hashes:
+        raise ValueError("Source staging inventory differs from its provenance manifest")
+    return folder, manifest
+
+
 def verify_archive(archive_path: Path, destination: Path, root_name: str, expected: dict[str, str]) -> dict:
     destination.mkdir(parents=True, exist_ok=False)
     with zipfile.ZipFile(archive_path) as archive:
@@ -230,7 +240,7 @@ def package(runtime: Path, launcher: Path, launcher_record: Path, validation: Pa
     release_zip = output / "ArgenLARP-Engineering-Release.zip"
     source_stage = output / "source-stage"
     source_stage.mkdir()
-    source_folder, initial = source_module.make_source(source_stage)
+    source_folder, initial = stage_source_manifest(source_module, source_stage)
     initial["runtimeSource"] = dict(source_commit=runtime_commit, source_tree=runtime_tree,
         file_count=len(runtime_hashes), files=runtime_hashes,
         snapshot_sha256=hashlib.sha256(json.dumps(runtime_hashes, sort_keys=True).encode()).hexdigest())
