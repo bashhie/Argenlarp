@@ -39,6 +39,15 @@ class CacheLaunchGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "evidence changed"):
             self.gate()
 
+    def test_changed_journal_cannot_substitute_fresh_metadata_for_verified_metadata(self):
+        import sqlite3
+        connection = sqlite3.connect(self.root / "accepted/inventory.sqlite3")
+        connection.execute("DELETE FROM entries WHERE inventory='source-after'")
+        connection.commit()
+        connection.close()
+        with self.assertRaisesRegex(ValueError, "evidence changed: inventory.sqlite3"):
+            self.gate()
+
     def test_wrong_seed_and_missing_reconciliation_fields_are_rejected(self):
         record = json.loads(self.result.read_text())
         del record["final_identity_mismatches"]

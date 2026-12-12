@@ -4,8 +4,6 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import sqlite3
-import sys
 
 from cache_inventory import database, export_inventory, hash_stable, inventory, write_json
 from cache_reconcile import roots
@@ -23,7 +21,8 @@ def gate(result_path: Path, expected_seed: Path, expected_arm: Path, evidence: P
     if not accepted.get("files") or accepted.get("exclusions") != []:
         raise ValueError("A nonempty complete inventory without unexplained exclusions is required")
     for name, field in [("files.jsonl", "files_manifest_sha256"), ("discrepancies.jsonl", "discrepancies_sha256"),
-                        ("source-after.jsonl", "source-after_sha256"), ("destination-after.jsonl", "destination-after_sha256")]:
+                        ("source-after.jsonl", "source-after_sha256"), ("destination-after.jsonl", "destination-after_sha256"),
+                        ("inventory.sqlite3", "journal_sha256")]:
         if hash_stable(result_path.parent / name)[0] != accepted.get(field):
             raise ValueError("Accepted cache evidence changed: " + name)
     evidence.mkdir(parents=True, exist_ok=False)
