@@ -65,6 +65,24 @@ if (action === 'play') {
   const preview = await invoke('preview_launch', { config, kind: 'play' })
   await writeFile(path.join(session, `launch-${Date.now()}.json`), JSON.stringify(preview, null, 2))
   result = await invoke('start_process', { config, kind: 'play' })
+  await page.waitForFunction(async () => (await window.__TAURI_INTERNALS__.invoke('process_status')).active, { timeout: 120000 })
+  const status = await invoke('process_status')
+  assert.ok(status.pid, 'Launcher must own an initialized runtime process')
+  const runtime = path.resolve(config.paths.larpExe)
+  const environment = preview.environment
+    .filter(([name]) => /^(LARP_|VKD3D_|ARGENLARP_)/i.test(name))
+    .map(([name, value]) => ({ name: name.toUpperCase(), value:
+      name.toUpperCase() === 'LARP_DATA_DIR' ? '<isolated-data>' :
+      name.toUpperCase() === 'LARP_MNK_BINDINGS' ? '<isolated-bindings>' : value }))
+    .sort((left, right) => left.name.localeCompare(right.name))
+  const settingsPath = preview.settingsPath
+  const launchRecord = { pid: status.pid, runtime, runtime_sha256: await hash(runtime),
+    settings_path: settingsPath, settings_sha256_before: await hash(settingsPath),
+    runtime_environment_sha256: createHash('sha256').update(JSON.stringify(environment)).digest('hex'),
+    runtime_environment_identity: environment, launcher_preview_sha256:
+      createHash('sha256').update(JSON.stringify(preview)).digest('hex'), launch_mode: 'ArgenLARP launcher process API' }
+  await writeFile(path.join(session, 'launch-record.json'), JSON.stringify(launchRecord, null, 2))
+  result = { ...result, process: status, launchRecord }
 } else if (action === 'stop') {
   result = await invoke('stop_process')
 } else if (action === 'close') {
