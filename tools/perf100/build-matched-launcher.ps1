@@ -19,7 +19,7 @@ $runtimeExe=Join-Path $runtime 'argenlarp.exe'
 if((Get-FileHash -LiteralPath $runtimeExe).Hash.ToLowerInvariant() -ne $manifest.runtime_sha256.ToLowerInvariant()){
     throw 'Runtime executable differs from its manifest'
 }
-if($manifest.cli_version -ne 'argenlarp 2.0.0-rc.2+vodka.0.7.0'){
+if($manifest.cli_version -ne 'argenlarp 3.0.0-rc.1+vodka.0.7.0'){
     throw 'Runtime CLI identity does not match the ArgenLARP launcher contract'
 }
 foreach($member in $manifest.dependency_manifest){

@@ -10,7 +10,7 @@ pub const VERSION: &str = "0.7.0";
 pub const COMMIT: &str = "ad61e45734ef790fe2de3f16e425eb566e48fc2d";
 pub const TAG: &str = "v0.7.0";
 pub const EXECUTABLE: &str = "argenlarp.exe";
-pub const CLI_VERSION: &str = "argenlarp 2.0.0-rc.2+vodka.0.7.0";
+pub const CLI_VERSION: &str = "argenlarp 3.0.0-rc.1+vodka.0.7.0";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]

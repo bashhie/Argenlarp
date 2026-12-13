@@ -63,7 +63,7 @@ try {
     $version = (& $exe --version).Trim()
     $versionExit = $LASTEXITCODE
 } finally { $ErrorActionPreference = 'Stop' }
-if ($versionExit -ne 0 -or $version -ne 'argenlarp 2.0.0-rc.2+vodka.0.7.0') { throw 'Derived CLI identity mismatch' }
+if ($versionExit -ne 0 -or $version -ne 'argenlarp 3.0.0-rc.1+vodka.0.7.0') { throw 'Derived CLI identity mismatch' }
 if ($Candidate -and -not $text.Contains("ARGENLARP-RENDERER:$($renderer.patch_sha256);")) { throw 'Runtime renderer identity mismatch' }
 [ordered]@{
     command = 'cargo build --release --locked -p larp --bin argenlarp --target x86_64-pc-windows-msvc'
