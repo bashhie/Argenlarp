@@ -3,6 +3,9 @@ function Resolve-ArgenLARPPath {
     param([Parameter(Mandatory=$true)][string]$Path,
           [Parameter(Mandatory=$true)][string]$Repository,
           [switch]$Existing)
+    if ($Path -match '^[A-Za-z]:(?![\\/])' -or $Path -match '^[\\/](?![\\/])') {
+        throw 'Drive-relative and root-relative paths are ambiguous; select an absolute C: or D: path'
+    }
     if (-not [IO.Path]::IsPathRooted($Path)) { $Path = Join-Path $Repository $Path }
     $resolved = [IO.Path]::GetFullPath($Path)
     if ($resolved -notmatch '^[CD]:[\\/]') {

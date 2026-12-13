@@ -31,6 +31,9 @@ class V3ReleaseTests(unittest.TestCase):
             self.assertEqual(missing, repository / "optional output")
             self.assertFalse(missing.exists())
             if __import__("os").name == "nt":
+                for value in ["C:relative", "\\relative"]:
+                    with self.assertRaisesRegex(ValueError, "ambiguous"):
+                        paths.resolve(value, repository)
                 for drive in ["R", "S"]:
                     with self.assertRaisesRegex(ValueError, "physical C: or D:"):
                         paths.resolve(drive + ":/cache", repository)
@@ -62,6 +65,11 @@ class V3ReleaseTests(unittest.TestCase):
                 $rejected=$false
                 try{Resolve-ArgenLARPPath ($drive+':\cache') $root}catch{$rejected=$true}
                 if(-not $rejected){throw 'Alias accepted'}
+            }
+            foreach($path in @('C:relative','\relative')){
+                $rejected=$false
+                try{Resolve-ArgenLARPPath $path $root}catch{$rejected=$true}
+                if(-not $rejected){throw 'Ambiguous path accepted'}
             }
             $env:CARGO_HOME='R:\cargo'
             $rejected=$false

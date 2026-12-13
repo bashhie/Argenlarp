@@ -812,7 +812,7 @@ fn supported_drive(path: &Path) -> Result<()> {
             },
             _ => None,
         };
-        ensure!(matches!(drive, Some(b'C' | b'D')), "Choose an absolute physical C: or D: path");
+        ensure!(path.is_absolute() && matches!(drive, Some(b'C' | b'D')), "Choose an absolute physical C: or D: path");
     }
     #[cfg(not(windows))]
     let _ = path;
@@ -945,6 +945,8 @@ mod tests {
         }
         assert!(supported_drive(Path::new(r"\\?\D:\ArgenLARP data")).is_ok());
         assert!(supported_drive(Path::new(&format!(r"\\?\{}:\cache", 'R'))).is_err());
+        assert!(supported_drive(Path::new("C:relative-cache")).is_err());
+        assert!(supported_drive(Path::new(r"\relative-cache")).is_err());
     }
     #[test]
     fn missing_optional_directory_fails_without_creating_or_replacing_data() {

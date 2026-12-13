@@ -6,6 +6,8 @@ from pathlib import Path
 
 def resolve(path, repository):
     path = Path(path)
+    if os.name == "nt" and (path.drive or path.root) and not path.is_absolute():
+        raise ValueError("Drive-relative and root-relative paths are ambiguous")
     if not path.is_absolute():
         path = repository / path
     path = Path(os.path.abspath(path))
