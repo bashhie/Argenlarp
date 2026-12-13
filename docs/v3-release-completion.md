@@ -54,7 +54,7 @@ The frequency-weighted usage manifest remains NOT IMPLEMENTED.
 The completion rerun executed 1,358 runtime passing results (including one
 nested fixture), zero failures and 32 ignored, using the explicit Agility test
 serializer. Launcher: 98 passed. Frontend: 16 passed. Packaging/integration:
-31 passed. Additional integration tools: 114 passed. Performance tools: 35
+32 passed. Additional integration tools: 114 passed. Performance tools: 35
 passed and one skipped. TypeScript, lint, production frontend build and frontend
 format checks passed. These are automated results, not gameplay measurements.
 The first runtime build/test attempts hit the command runner's two-minute
@@ -62,3 +62,9 @@ timeout; their logs remain preserved and are not counted as successful runs.
 The unchanged launcher Rust sources have pre-existing `cargo fmt --check`
 differences; that optional broad style check remains failed, without rewriting
 unrelated Rust source for this packaging correction.
+
+On Windows, build through neutral `subst` drive aliases for the checkout,
+compiler output and existing Cargo/Rustup homes as well. This avoids literal
+`CARGO_MANIFEST_DIR`, C assertion and linker metadata paths that Rust remapping
+does not cover. Aliases reference the existing files directly; they create no
+second source/cache copy. Reproduce the aliases locally before debugging symbols.

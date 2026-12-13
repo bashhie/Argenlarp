@@ -50,7 +50,7 @@ def verify_product_source(root, repository, commit):
     actual = {p.relative_to(root).as_posix(): p for p in root.rglob("*") if p.is_file()}
     require(set(expected) == set(actual), "Archived product source is incomplete/unexpected")
     names = list(expected)
-    hashed = subprocess.check_output(["git", "hash-object", "--stdin-paths"], cwd=root,
+    hashed = subprocess.check_output(["git", "hash-object", "--no-filters", "--stdin-paths"], cwd=root,
         input="".join(str(actual[name].resolve()) + "\n" for name in names).encode()).decode().splitlines()
     require(len(hashed) == len(names), "Incomplete source hash comparison")
     for name, oid in zip(names, hashed):

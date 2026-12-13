@@ -105,6 +105,21 @@ class V3ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "differs"):
                 verifier.verify_product_source(source, repo, "HEAD")
 
+    def test_source_comparison_preserves_raw_crlf_snapshot_identity(self):
+        verifier = load("verify-v3")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+            subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+            (root / "build.toml").write_bytes(b"[build]\r\nportable = true\r\n")
+            subprocess.run(["git", "add", "build.toml"], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "raw snapshot"], cwd=root, check=True)
+            subprocess.run(["git", "config", "core.autocrlf", "true"], cwd=root, check=True)
+            source = root / "extracted"
+            source.mkdir()
+            (source / "build.toml").write_bytes((root / "build.toml").read_bytes())
+            self.assertEqual(verifier.verify_product_source(source, root, "HEAD"), 1)
+
     def test_pipeline_evidence_separates_generic_checks_from_actual_cache_hits(self):
         benchmark = load("v3-benchmark")
         generic = "timing wall_ms=250 shader_worker_ms=80 pipeline_worker_ms=100\nprepared 10/10 shaders (10 cached, 0 newly translated, 8 pipelines, 0 skipped)"
