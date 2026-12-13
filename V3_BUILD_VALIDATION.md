@@ -46,3 +46,26 @@ the validation host, matching runtime/launcher identity and extracted CLI
 commands. Developer source, diagnostics, reports and symbols accompany the
 same pair. Optional NVIDIA libraries are explicit publisher prerequisites;
 their absence from the archive is documented in `INSTALL-V3.md`.
+
+Final Release runtime SHA-256:
+`b7452eb69073fe11f52983382602bfdd4d1023f0abc69d6d4e3718592e10f1d4`.
+Final matched launcher SHA-256:
+`1309a28dd9045e7f2f12325f2396b40408e17ff33651b54f44853552c77f9c22`.
+Runtime source tree: `fca888cee80698939c9e2988e4292b30e570f1bf`.
+Renderer patch: `57f2bd64141aae78ed262f67e1e6639e0a7c56ea35f815b4d17ca5099745b98f`.
+Launcher build commit: `e87dae6871a34c074a345455c194a639b4254bc5`.
+Release settings: x86-64-v3, fat LTO, one codegen unit. Both ZIPs use these same
+bytes and include the dependency manifest. Later report/tool-only commits do
+not alter the pair.
+
+TESTED: production launcher WebView2 IPC checks exact runtime version/manifest,
+previews `config` and runs that read-only command with separate preferences and
+cache/data paths, exit 0. The initial fixture expected the bare CLI version;
+the actual launcher intentionally returns its branded identity prefix. The
+fixture was corrected and rerun; no product behavior was changed to satisfy it.
+
+TESTED: an isolated copy with the hash-verified Agility 1.620.2 debug layer
+processed the 128-shader FULL sample, 127 valid translations/checks, 13 compute
+PSOs created and 13 entries published. No layer-unavailable warning or driver
+PSO/root rejection was logged. It runs no game or draw workload and does not
+certify resource barriers, queue execution, GPU-based validation or image quality.

@@ -17,7 +17,7 @@ No V2 binary was launched during this task.
 | Whiskey | Published V2 notes do not establish complete Whiskey parity | Existing selective ports and 108-source validation retained | `WHISKEY_INTEGRATION.md`; shader inventory |
 | GPU optimization | No measured FPS gain in release description | Existing upload dependency repair retained; new GPU execution gain NOT VERIFIED | Source patch; performance report |
 | CPU optimization | No controlled comparative timings published | Bounded offline root reuse; gameplay CPU gain NOT VERIFIED | V3 pipeline measurements |
-| Pipeline preparation | No comparable target timing published | FULL/BALANCED/FAST retained; exact compute preparation and root reuse | CSV; source |
+| Pipeline preparation | No comparable target timing published | Warm 128-input engineering-baseline sample: BALANCED 125 → 113 ms; FULL 256 → 241 ms; not V2 gameplay A/B | CSV; pipeline report |
 | Pipeline cache | Earlier manifest and blob implementation | Adapter/driver/PIX scoping, atomic publication; compatible compute reuse | Protected regression; scoped blobs |
 | DLSS | Optional publisher components; gameplay pending | Existing NGX/initialization diagnostics retained; candidate gameplay pending | V2 release notes; V3 source/tests |
 | Frame Generation | Gameplay pending | Streamline path retained; status visibility independent | Visibility and F10 tests |

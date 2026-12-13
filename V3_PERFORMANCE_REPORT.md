@@ -5,6 +5,9 @@ NVML), Ryzen 7 5700G 8C/16T, 32 GB RAM, Windows 10 Pro 19045, NVIDIA 621.47,
 1920×1080 desktop. Initial passive GPU sample: 77% utilization, 7,617 MiB used,
 2,775 MHz graphics, 14,001 MHz memory, 91.05 W and 61.27 °C. Initial free RAM
 was about 2 GiB. Builds used one job while preserving the live installation.
+The final completion builds used two jobs at below-normal priority, with about
+22 GiB free RAM observed and no visible game process; no worker count was raised
+in the runtime policy.
 
 Passive baseline evidence identifies PID 30220, launcher 29960, original runtime
 SHA-256 `e4c4216decc7ae0a2e1d6cd01a15470860976e1b8e7cdc90f347fdf794471f3d`
@@ -47,3 +50,11 @@ passive sample confirmed the same adapter and driver, 663 MiB VRAM in use, 2%
 GPU utilization and 585 MHz graphics clock at that instant. These idle host
 samples do not replace the recorded gameplay baseline. The completion issued
 no game launch, OS input, process termination or installed-cache modification.
+
+TESTED offline CPU preparation on the target: BALANCED median 125 → 113 ms
+(9.60%); FULL 256 → 241 ms (5.86%) over fifteen alternating warm pairs each.
+Paired-median 95% bootstrap intervals are 8–16 ms and 15–18 ms saved. This is a
+128-container preparation sample with 127 supported inputs, not full startup or
+frame preparation. FAST's 111 → 109 ms overlaps variation and is not accepted
+as a speedup. Cold application-cache samples do not show a reliable improvement.
+See the pipeline report for all values, cache counters and costs.

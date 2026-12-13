@@ -81,6 +81,14 @@ def records(a):
     summary = a.benchmark / "summary.json" if a.benchmark else a.output / "benchmark/summary.json"
     if summary.is_file():
         shutil.copy2(summary, public / "pipeline-summary.json")
+    for filename in ["runtime-test-summary.json", "d3d12-offline-validation.json", "incremental-cross-build.json",
+                     "cache-preservation-public.json", "replacement-byte-equivalence.json", "whiskey-validation-public.json", "v2-reference-public.json", "paired-pipeline-uncertainty.json"]:
+        shutil.copy2(a.output / filename, public / filename)
+    contract = json.loads((a.output / "launcher-contract-final/v3-contract.json").read_text())
+    # Process state includes private absolute paths; retain the assertions and
+    # binary identity without distributing the launcher's local preferences.
+    (public / "launcher-contract.json").write_text(json.dumps({k: v for k, v in contract.items() if k != "process"}, indent=2) + "\n")
+    shutil.copy2(ROOT / "PIPELINE_PRECOMPILATION_BEFORE_AFTER.csv", public / "PIPELINE_PRECOMPILATION_BEFORE_AFTER.csv")
     # Retain actual test output with workspace/user paths removed; no runtime
     # logs, extracted shader inputs, preferences or launch history are copied.
     for filename in ["runtime-tests-final-02.log", "launcher-tests.log", "product-tests-final-02.log", "additional-integration-tests.log", "performance-tools-tests.log", "frontend-tests.log", "lint-final.log", "typescript-final.log", "frontend-production.log"]:

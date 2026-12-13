@@ -17,7 +17,7 @@ try {
   config.paths.dataDir = path.join(home, 'data')
   config.paths.cacheDir = path.join(home, 'cache')
   const version = await invoke('runtime_version', { config })
-  assert.equal(version.trim(), 'argenlarp 3.0.0-rc.1+vodka.0.7.0')
+  assert.equal(version.trim(), 'ArgenLARP F10 · VODKA v0.7.0 · ad61e45734ef · argenlarp 3.0.0-rc.1+vodka.0.7.0')
   const preview = await invoke('preview_launch', { config, kind: 'inspect' })
   assert.deepEqual(preview.arguments, ['config'])
   await invoke('save_config', { config })
