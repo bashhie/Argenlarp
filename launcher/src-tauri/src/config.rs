@@ -405,6 +405,17 @@ impl Config {
             "Unsupported VODKA integration schema or version"
         );
         crate::inherited::validate(&self.compatibility)?;
+        for path in [
+            &self.paths.game_dir, &self.paths.game_exe, &self.paths.larp_exe,
+            &self.paths.data_dir, &self.paths.cache_dir, &self.paths.controls,
+            &self.paths.shader_replace, &self.paths.pipeline_cache, &self.paths.dlss_dir,
+            &self.paths.fsr_dir, &self.paths.streamline_dir, &self.paths.sdl_dir,
+        ] {
+            supported_drive(path)?;
+        }
+        for key in ["bindings", "mfgUnlocker"] {
+            if let Some(value) = self.compatibility.get(key) { supported_drive(Path::new(value))?; }
+        }
         validate_shortcuts(&self.shortcuts)?;
         ensure!(
             self.graphics_profiles.len() <= 32,
@@ -785,8 +796,27 @@ fn validate_pe(path: &Path) -> Result<()> {
 }
 
 pub fn absolute(path: &Path) -> Result<PathBuf> {
+    supported_drive(path)?;
     ensure!(path.is_absolute(), "Choose an absolute path");
     Ok(path.to_owned())
+}
+
+fn supported_drive(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    if !path.as_os_str().is_empty() {
+        use std::path::Prefix;
+        let drive = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter.to_ascii_uppercase()),
+                _ => None,
+            },
+            _ => None,
+        };
+        ensure!(matches!(drive, Some(b'C' | b'D')), "Choose an absolute physical C: or D: path");
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
 }
 pub fn writable_dir(path: &Path) -> Result<PathBuf> {
     let path = absolute(path)?;
@@ -897,6 +927,36 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(windows)]
+    fn physical_drive_paths_roundtrip_and_aliases_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.paths.data_dir = PathBuf::from("C:/ArgenLARP data/Córdoba 漢字");
+        config.paths.cache_dir = PathBuf::from("D:/ArgenLARP cache");
+        config.save(dir.path()).unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap(), config);
+        let original = fs::read(dir.path().join(CONFIG_FILE)).unwrap();
+        for drive in ['R', 'S', 'E'] {
+            config.paths.cache_dir = PathBuf::from(format!("{drive}:/unsupported/cache"));
+            assert!(config.save(dir.path()).is_err());
+            assert!(absolute(&config.paths.cache_dir).is_err());
+            assert_eq!(fs::read(dir.path().join(CONFIG_FILE)).unwrap(), original);
+        }
+        assert!(supported_drive(Path::new(r"\\?\D:\ArgenLARP data")).is_ok());
+        assert!(supported_drive(Path::new(&format!(r"\\?\{}:\cache", 'R'))).is_err());
+    }
+    #[test]
+    fn missing_optional_directory_fails_without_creating_or_replacing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing optional runtime");
+        let sentinel = dir.path().join("preserved.ini");
+        fs::write(&sentinel, b"original settings").unwrap();
+        assert!(validate_path("dlssDir", &missing).is_err());
+        assert!(!missing.exists());
+        assert_eq!(fs::read(sentinel).unwrap(), b"original settings");
+        assert!(validate_path("dlssDir", Path::new("")).is_ok());
+    }
     #[test]
     fn legacy_import_is_explicit_bounded_and_never_rewrites_its_source() {
         let temp = tempfile::tempdir().unwrap();

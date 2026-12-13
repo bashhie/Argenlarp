@@ -66,6 +66,8 @@ def verify(archive, destination, developer, expected_commit=None, private_roots=
     pe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pe)
     privacy = module("release-privacy")
+    drives = module("drive-paths")
+    drive_fixtures = {}
     destination.mkdir(parents=True, exist_ok=False)
     with zipfile.ZipFile(archive) as z:
         infos = z.infolist()
@@ -86,6 +88,9 @@ def verify(archive, destination, developer, expected_commit=None, private_roots=
                 require(not {p.casefold() for p in i.filename.split("/")}.intersection({"cache", "caches", "saves", "private-corpus"}), "Private runtime data")
             data = z.read(i)
             privacy.check_payload(i.filename.removeprefix("ArgenLARP/"), data, private_roots)
+            classified = drives.check_payload(i.filename.removeprefix("ArgenLARP/"), data)
+            if classified:
+                drive_fixtures[i.filename] = classified
             payload[i.filename.removeprefix("ArgenLARP/")] = (len(data), sha(data))
             entries[i.filename] = dict(bytes=len(data), crc32=f"{i.CRC:08x}", sha256=sha(data))
         files = json.loads(z.read("ArgenLARP/FILE-MANIFEST.json"))
@@ -134,6 +139,17 @@ def verify(archive, destination, developer, expected_commit=None, private_roots=
                 "source/product/tools/functional-release.py", "source/product/tools/verify-v3.py",
                 "source/product/docs/f9-f10-release-validation-20261211.md", "source/runtime/Cargo.toml",
                 "source/runtime/Cargo.lock", "source/runtime/rust-toolchain.toml", "reports/VALIDATION.json"} <= payload.keys(), "Missing developer inputs")
+            require(not any(n.endswith(".pdb") for n in payload), "Private PDB metadata is not distributable")
+            symbols = module("export-public-symbols")
+            for name, image in [("argenlarp", "runtime/argenlarp.exe"), ("argenlarp-launcher", "argenlarp-launcher.exe")]:
+                inventory = "reports/symbols/" + name + "-public-symbols.yaml"
+                report = json.loads(z.read("ArgenLARP/" + inventory.removesuffix(".yaml") + ".json"))
+                data = z.read("ArgenLARP/" + inventory)
+                require(sha(data) == report["inventory_sha256"] and payload[image][1] == report["image_sha256"], "Public symbols hash mismatch")
+                text = data.decode("utf-8")
+                require(text.count("Kind:            S_PUB32") == report["symbols"] > 0, "Public symbol count mismatch")
+                require(re.search(r"Guid:\s+'\{([^}]+)\}'", text)[1].upper() == report["guid"] and
+                    int(re.search(r"Age:\s+(\d+)", text)[1]) == report["age"], "Symbol inventory identity mismatch")
             require("source/runtime/apps/larp/src/translate/prepare/roots.rs" in payload, "Missing candidate source")
             require("source/product/tools/v3-runtime.py" in payload, "Missing reproduction script")
             record = json.loads(z.read("ArgenLARP/source/product/argenlarp-integration/whiskey/provenance.json"))
@@ -160,6 +176,10 @@ def verify(archive, destination, developer, expected_commit=None, private_roots=
     root = destination / "ArgenLARP"
     actual = {p.relative_to(root).as_posix(): (p.stat().st_size, sha(p.read_bytes())) for p in root.rglob("*") if p.is_file()}
     require(actual == payload, "Extraction differs")
+    if developer:
+        for name, image in [("argenlarp", "runtime/argenlarp.exe"), ("argenlarp-launcher", "argenlarp-launcher.exe")]:
+            report = json.loads((root / ("reports/symbols/" + name + "-public-symbols.json")).read_text())
+            require(symbols.codeview(root / image) == {k: report[k] for k in ["guid", "age"]}, "Public symbols differ from extracted PE")
     imports, unresolved = {}, set()
     bundled = {Path(n).name.lower() for n in payload if n.startswith("runtime/") or n == "argenlarp-launcher.exe"}
     system = Path(os.environ["WINDIR"]) / "System32"
@@ -178,6 +198,7 @@ def verify(archive, destination, developer, expected_commit=None, private_roots=
     return dict(status="VERIFIED", archive=archive.name, sha256=sha(archive.read_bytes()), bytes=archive.stat().st_size,
         members=len(payload), extraction=str(root), crc=True, manifests=True, pe_imports=imports, unresolved_imports=[],
         paths=True, extraction_hashes=True, private_path_scan=True, sensitive_scan=True,
+        obsolete_drive_dependencies=False, classified_drive_fixtures=drive_fixtures,
         product_commit=version["product_commit"], product_tree=version["product_tree"], package_version=version["package_version"],
         entries=entries,
         runtime_sha256=runtime["runtime_sha256"], launcher_sha256=version["launcher"]["launcher_sha256"],
@@ -193,6 +214,11 @@ def main():
     p.add_argument("--runtime-source", type=Path, required=True)
     p.add_argument("--private-root", action="append", default=[])
     a = p.parse_args()
+    paths = module("drive-paths")
+    repository = Path(__file__).resolve().parents[1]
+    for name, value in vars(a).items():
+        if isinstance(value, Path):
+            setattr(a, name, paths.resolve(value, repository))
     result = {}
     report = a.archives / "independent-archive-validation.json"
     require(not report.exists(), "Preserve previous verification report")

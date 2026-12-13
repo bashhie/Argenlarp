@@ -54,7 +54,7 @@ The frequency-weighted usage manifest remains NOT IMPLEMENTED.
 The completion rerun executed 1,358 runtime passing results (including one
 nested fixture), zero failures and 32 ignored, using the explicit Agility test
 serializer. Launcher: 98 passed. Frontend: 16 passed. Packaging/integration:
-32 passed. Additional integration tools: 114 passed. Performance tools: 35
+33 passed. Additional integration tools: 114 passed. Performance tools: 35
 passed and one skipped. TypeScript, lint, production frontend build and frontend
 format checks passed. These are automated results, not gameplay measurements.
 The first runtime build/test attempts hit the command runner's two-minute
@@ -63,8 +63,23 @@ The unchanged launcher Rust sources have pre-existing `cargo fmt --check`
 differences; that optional broad style check remains failed, without rewriting
 unrelated Rust source for this packaging correction.
 
-On Windows, build through neutral `subst` drive aliases for the checkout,
-compiler output and existing Cargo/Rustup homes as well. This avoids literal
-`CARGO_MANIFEST_DIR`, C assertion and linker metadata paths that Rust remapping
-does not cover. Aliases reference the existing files directly; they create no
-second source/cache copy. Reproduce the aliases locally before debugging symbols.
+Windows development, builds, runtime configuration, packaging and validation use
+physical C: and D: paths. Resolve relative build arguments from the product root;
+pass explicit output directories outside the source tree. The shared
+`tools/windows-paths.ps1` resolver rejects other drive roots and alias-based build
+environments before starting a compiler. Launcher configuration likewise rejects
+unsupported drive roots without rewriting existing settings.
+
+For public builds, use a neutral directory such as `D:/ArgenLARP Build/source`
+and the `-PublicPaths` compiler mappings. An earlier local build used drive
+aliases to hide workstation prefixes; this historical method is superseded.
+Existing OS aliases and original files stay intact, but are never required by the
+current procedure. Full private build records remain local; public records use
+documented placeholders and retain their original record hashes.
+
+Full PDBs contain linker/toolchain metadata even after compiler path remapping.
+They remain preserved locally and are excluded from public distribution. The
+Developer reports include exact LLVM exports of public symbol names/addresses,
+with their PDB GUID/age checked against each executable. These inventories are
+diagnostic evidence, not full source-level PDBs. Reproduce them using
+`tools/export-public-symbols.py`; no binary, symbol address or ZIP is patched.

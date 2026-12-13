@@ -6,8 +6,10 @@ param(
 )
 $ErrorActionPreference='Stop'
 $product=Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+. (Join-Path $product 'tools/windows-paths.ps1')
+Assert-ArgenLARPBuildEnvironment
 $launcher=Join-Path $product 'launcher'
-$runtime=(Resolve-Path -LiteralPath $RuntimeDirectory).Path
+$runtime=Resolve-ArgenLARPPath $RuntimeDirectory $product -Existing
 $manifestPath=Join-Path $runtime 'runtime-manifest.json'
 $manifest=Get-Content -Raw -LiteralPath $manifestPath -Encoding utf8 | ConvertFrom-Json
 if($manifest.runtime_provider -ne 'vodka' -or $manifest.runtime_version -ne '0.7.0' -or
@@ -39,11 +41,11 @@ if($status){throw 'Commit the launcher source and build helper before producing 
 $commit=(& git -C $product rev-parse HEAD).Trim()
 $tree=(& git -C $product rev-parse 'HEAD^{tree}').Trim()
 $previous=@{}
-foreach($key in @('CARGO_TARGET_DIR','ARGENLARP_VODKA_SHA256','ARGENLARP_VODKA_MANIFEST_SHA256','ARGENLARP_RUNTIME_SOURCE_COMMIT','ARGENLARP_RUNTIME_SOURCE_TREE','CARGO_ENCODED_RUSTFLAGS','RUSTFLAGS','CL')){
+foreach($key in @('CARGO_TARGET_DIR','ARGENLARP_VODKA_SHA256','ARGENLARP_VODKA_MANIFEST_SHA256','ARGENLARP_RUNTIME_SOURCE_COMMIT','ARGENLARP_RUNTIME_SOURCE_TREE','CARGO_ENCODED_RUSTFLAGS','RUSTFLAGS','CL','CFLAGS')){
     $previous[$key]=[Environment]::GetEnvironmentVariable($key,'Process')
 }
-$target=[IO.Path]::GetFullPath($TargetDirectory)
-$record=[IO.Path]::GetFullPath($OutputRecord)
+$target=Resolve-ArgenLARPPath $TargetDirectory $product
+$record=Resolve-ArgenLARPPath $OutputRecord $product
 if(Test-Path -LiteralPath $record){throw "Preserve existing build record and choose a new output: $record"}
 if($record.StartsWith($product+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){
     throw 'Build evidence must remain outside the product source tree'
@@ -70,7 +72,8 @@ if($PublicPaths){
     $flags+='-Clink-arg=/PDBALTPATH:%_PDB%'
     $env:RUSTFLAGS=$null
     $env:CARGO_ENCODED_RUSTFLAGS=$flags -join [char]31
-    $env:CL=($env:CL+' /pathmap:'+$profileRoot+'=/builder /pathmap:'+$target+'=/build/launcher').Trim()
+    $env:CL=($env:CL+' /experimental:deterministic /pathmap:"'+$profileRoot+'=/builder" /pathmap:"'+$target+'=/build/launcher"').Trim()
+    $env:CFLAGS=($env:CFLAGS+' /experimental:deterministic /d1trimfile:"'+$profileRoot+'\"').Trim()
 }
 Push-Location -LiteralPath $launcher
 try{

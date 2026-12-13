@@ -143,6 +143,7 @@ def package(args):
     results={}
     source_filter=module(ROOT/"tools/package-release.py").relative_safe
     privacy=module(ROOT/"tools/release-privacy.py")
+    drives=module(ROOT/"tools/drive-paths.py")
     for kind in ["Release","Developer"]:
         directory=args.output/kind;directory.mkdir()
         shutil.copy2(args.launcher,directory/"argenlarp-launcher.exe")
@@ -188,6 +189,7 @@ def package(args):
         files=inventory(directory)
         for name in files:
             privacy.check_payload(name,(directory/name).read_bytes(),[str(ROOT.parent)])
+            drives.check_payload(name,(directory/name).read_bytes())
         write(directory/"FILE-MANIFEST.json",files)
         files=inventory(directory)
         (directory/"SHA256SUMS.txt").write_text("".join(f"{v['sha256']}  {n}\n" for n,v in sorted(files.items())),encoding="utf-8")
@@ -219,4 +221,8 @@ if __name__=="__main__":
     s.add_argument("--launcher-symbols",type=Path)
     s.add_argument("--reports",type=Path)
     s.add_argument("--allow-unverified-candidate",action="store_true",help="Deliver review artifacts with incomplete gameplay stated explicitly")
-    args=p.parse_args();(stage if args.command=="stage" else package)(args)
+    args=p.parse_args()
+    paths=module(ROOT/"tools/drive-paths.py")
+    for name,value in vars(args).items():
+        if isinstance(value,Path): setattr(args,name,paths.resolve(value,ROOT))
+    (stage if args.command=="stage" else package)(args)

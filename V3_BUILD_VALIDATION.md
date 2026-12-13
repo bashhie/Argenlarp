@@ -1,6 +1,6 @@
 # V3 build and package validation
 
-Release-completion follow-up: see [the portable packaging procedure](docs/v3-release-completion.md).
+Release-completion follow-up: see [the portable packaging procedure](https://github.com/bashhie/Argenlarp/blob/integration/vodka-0.7-f10-complete/docs/v3-release-completion.md).
 The results and binary identities below describe the preserved engineering pair.
 The public-path rebuild is identified by the regenerated `VERSION-MANIFEST.json`,
 build records and independent archive report accompanying the current ZIPs.
@@ -48,7 +48,7 @@ inspection found no game or launcher process. Candidate gameplay is **NOT VERIFI
 Archive verification requires both ZIPs to pass CRC, canonical Windows paths,
 exact file manifests, SHA256SUMS, clean extraction, PE dependency resolution on
 the validation host, matching runtime/launcher identity and extracted CLI
-commands. Developer source, diagnostics, reports and symbols accompany the
+commands. Developer source, diagnostics, reports and public symbol inventories accompany the
 same pair. Optional NVIDIA libraries are explicit publisher prerequisites;
 their absence from the archive is documented in `INSTALL-V3.md`.
 

@@ -7,9 +7,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$derived = (Resolve-Path -LiteralPath $Worktree).Path
-$target = [IO.Path]::GetFullPath($TargetDir)
-$reference = (Resolve-Path -LiteralPath $ReferenceDirectory).Path
+. (Join-Path $PSScriptRoot 'windows-paths.ps1')
+Assert-ArgenLARPBuildEnvironment
+$derived = Resolve-ArgenLARPPath $Worktree $repo -Existing
+$target = Resolve-ArgenLARPPath $TargetDir $repo
+$reference = Resolve-ArgenLARPPath $ReferenceDirectory $repo -Existing
 if ($derived -eq $reference) { throw 'Use a separate derived worktree' }
 $provenancePath = Join-Path $repo 'argenlarp-integration/vodka07/provenance.json'
 $patchPath = Join-Path $repo 'argenlarp-integration/vodka07/runtime.patch'
@@ -47,7 +49,8 @@ if ($PublicPaths) {
     $settings.RUSTFLAGS = $null
     $settings.CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
     # C/C++ debug paths also enter PDBs through allocator dependencies.
-    $settings.CL = ($env:CL + ' /pathmap:' + $profileRoot + '=/builder /pathmap:' + $derived + '=/source/runtime /pathmap:' + $target + '=/build/runtime').Trim()
+    $settings.CL = ($env:CL + ' /experimental:deterministic /pathmap:"' + $profileRoot + '=/builder" /pathmap:"' + $derived + '=/source/runtime" /pathmap:"' + $target + '=/build/runtime"').Trim()
+    $settings.CFLAGS = ($env:CFLAGS + ' /experimental:deterministic /d1trimfile:"' + $profileRoot + '\"').Trim()
 }
 $previous = @{}
 $started = [DateTimeOffset]::UtcNow.ToString('o')

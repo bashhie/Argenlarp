@@ -4,10 +4,12 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
+import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -20,6 +22,76 @@ def load(name):
 
 
 class V3ReleaseTests(unittest.TestCase):
+    def test_python_workflow_paths_are_repository_relative_and_optional_inputs_stay_missing(self):
+        paths = load("drive-paths")
+        with tempfile.TemporaryDirectory(prefix="ArgenLARP spaces ") as tmp:
+            repository = Path(tmp) / "source Córdoba 漢字"
+            repository.mkdir()
+            missing = paths.resolve("optional output", repository)
+            self.assertEqual(missing, repository / "optional output")
+            self.assertFalse(missing.exists())
+            if __import__("os").name == "nt":
+                for drive in ["R", "S"]:
+                    with self.assertRaisesRegex(ValueError, "physical C: or D:"):
+                        paths.resolve(drive + ":/cache", repository)
+
+    def test_obsolete_drive_scans_cover_binary_unicode_and_escaped_paths(self):
+        drives = load("drive-paths")
+        for drive in ["R", "S", "r", "s"]:
+            for path in [drive + ":/cache", drive + ":\\cache", drive + ":\\\\cache"]:
+                for encoding in ["utf-8", "utf-16le", "utf-16be"]:
+                    for name in ["runtime/argenlarp.exe", "reports/build.json", "docs/build.md"]:
+                        with self.assertRaisesRegex(ValueError, "Unsupported drive"):
+                            drives.check_payload(name, path.encode(encoding))
+        self.assertEqual(drives.check_payload("config/settings.ini", b"C:/data D:/cache"), [])
+
+    @unittest.skipUnless(__import__("os").name == "nt", "PowerShell Windows resolver")
+    def test_windows_resolver_uses_repository_root_spaces_and_rejects_aliases(self):
+        resolver = ROOT / "tools/windows-paths.ps1"
+        command = ". '" + str(resolver).replace("'", "''") + "'; " + r"""
+            $root='D:\ArgenLARP source Córdoba 漢字'
+            $actual=Resolve-ArgenLARPPath 'output with spaces' $root
+            if($actual -ne ($root+'\output with spaces')){throw 'Wrong relative resolution'}
+            foreach($drive in @('R','S','E')){
+                $rejected=$false
+                try{Resolve-ArgenLARPPath ($drive+':\cache') $root}catch{$rejected=$true}
+                if(-not $rejected){throw 'Alias accepted'}
+            }
+            $env:CARGO_HOME='R:\cargo'
+            $rejected=$false
+            try{Assert-ArgenLARPBuildEnvironment}catch{$rejected=$true}
+            if(-not $rejected){throw 'Alias environment accepted'}
+        """
+        result = subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_public_symbols_bind_to_executable_guid_and_age(self):
+        symbols = load("export-public-symbols")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = bytearray(1024)
+            struct.pack_into("<I", image, 60, 64)
+            struct.pack_into("<H", image, 70, 1)
+            struct.pack_into("<H", image, 84, 240)
+            struct.pack_into("<II", image, 88 + 112 + 48, 512, 28)
+            struct.pack_into("<IIII", image, 328 + 8, 512, 512, 512, 512)
+            struct.pack_into("<IIII", image, 524, 2, 24, 600, 600)
+            identifier = uuid.UUID("12345678-1234-5678-1234-567812345678")
+            image[600:620] = b"RSDS" + identifier.bytes_le
+            struct.pack_into("<I", image, 620, 1)
+            executable = root / "fixture.exe"
+            executable.write_bytes(image)
+            self.assertEqual(symbols.codeview(executable), dict(guid=str(identifier).upper(), age=1))
+            pdb = root / "fixture.pdb"
+            pdb.write_bytes(b"original preserved symbols")
+            text = b"PdbStream:\n  Age: 1\n  Guid: '{12345678-1234-5678-1234-567812345678}'\nPublicsStream:\n  Kind:            S_PUB32\n"
+            with patch.object(symbols.subprocess, "check_output", return_value=text):
+                report = symbols.export(Path("llvm-pdbutil"), executable, pdb, root / "public.yaml")
+                self.assertEqual(report["symbols"], 1)
+                executable.write_bytes(image[:620] + struct.pack("<I", 2) + image[624:])
+                with self.assertRaisesRegex(ValueError, "age differ"):
+                    symbols.export(Path("llvm-pdbutil"), executable, pdb, root / "mismatch.yaml")
+
     def test_private_paths_rejected_in_all_payload_encodings_and_binary_types(self):
         privacy = load("release-privacy")
         profile = "C:" + "/Users/" + "release-builder"
