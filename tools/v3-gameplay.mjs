@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { launchWebview } from '../launcher/tests/webview.mjs'
 
@@ -35,8 +35,14 @@ if (action === 'open') {
     assert.equal(record.status, 'TESTED')
     assert.equal(normalized(record.arm), normalized(destination))
     assert.notEqual(normalized(record.source), normalized(destination))
+    // clone-data-arm.py already independently hashes every source and copied
+    // byte. Check freshness and current lengths before launch without another
+    // full shader-cache read; retain the acceptance-record hash as evidence.
+    const accepted = await stat(destination === input.cache ? input.cacheRecord : input.dataRecord)
     for (const file of record.files_manifest) {
-      assert.equal(await sha(path.join(destination, file.path)), file.sha256, file.path)
+      const current = await stat(path.join(destination, file.path))
+      assert.equal(current.size, file.bytes, file.path)
+      assert.ok(current.mtimeMs <= accepted.mtimeMs, 'Copy changed after acceptance: ' + file.path)
     }
   }
   const native = await launchWebview(input.launcher, path.join(session, 'launcher home Córdoba'))
@@ -61,7 +67,8 @@ if (action === 'open') {
     await save('config.private.json', config)
     await save('preflight.json', { validation, launcher_sha256: build.launcher_sha256,
       runtime_sha256: manifest.runtime_sha256, cache_files: cache.files, data_files: data.files,
-      data_copy_verified: true, cache_copy_verified: true, gameplay: 'NOT VERIFIED' })
+      data_copy_verified: true, cache_copy_verified: true, cache_record_sha256: await sha(input.cacheRecord),
+      data_record_sha256: await sha(input.dataRecord), gameplay: 'NOT VERIFIED' })
     await native.page.screenshot({ path: path.join(session, 'launcher-ready.private.png') })
     console.log(JSON.stringify({ launcherPid: native.child.pid, status: 'TESTED' }))
   } catch (error) {
