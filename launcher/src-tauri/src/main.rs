@@ -3,13 +3,16 @@
 mod compatibility;
 mod config;
 mod diagnostics;
+mod disk_space;
 mod hardware;
 mod history;
+mod mods;
 mod inherited;
 mod package_cache;
 mod packages;
 mod pcsetup;
 mod process;
+mod resolution_transaction;
 mod process_log;
 mod runtime_install;
 mod runtime_transaction;
@@ -18,6 +21,7 @@ mod saves;
 mod settings;
 mod toolkit;
 mod updater;
+mod updater_signature;
 mod vodka;
 use anyhow::{Context, Result, ensure};
 use config::Config;
@@ -45,6 +49,8 @@ impl CommandError {
     }
 }
 type Reply<T> = std::result::Result<T, CommandError>;
+#[tauri::command]
+fn mod_inventory(config: Config) -> Reply<mods::Inventory> { reply(mods::inventory(&config)) }
 fn reply<T>(result: Result<T>) -> Reply<T> {
     result.map_err(|e| CommandError {
         code: "operation_failed",
@@ -801,6 +807,7 @@ fn main() {
             bootstrap,
             frontend_ready,
             hardware_info,
+            mod_inventory,
             pc_setup,
             launch_history,
             configuration_backups,

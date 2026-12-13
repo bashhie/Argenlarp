@@ -1,4 +1,4 @@
-//! Identity adapter for the reviewed VODKA v0.6.0-derived ArgenLARP runtime.
+//! Identity adapter for the reviewed VODKA v0.7.0-derived ArgenLARP runtime.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -6,11 +6,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub const VERSION: &str = "0.6.0";
-pub const COMMIT: &str = "88d765f726927340520885a15d95ec960cc3e2ce";
-pub const TAG: &str = "v0.6.0";
+pub const VERSION: &str = "0.7.0";
+pub const COMMIT: &str = "ad61e45734ef790fe2de3f16e425eb566e48fc2d";
+pub const TAG: &str = "v0.7.0";
 pub const EXECUTABLE: &str = "argenlarp.exe";
-pub const CLI_VERSION: &str = "argenlarp 0.6.0+argenlarp.perf-dev";
+pub const CLI_VERSION: &str = "argenlarp 2.0.0-rc.2+vodka.0.7.0";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -175,14 +175,12 @@ pub fn verify(exe: &Path, dependencies: bool) -> Result<Identity> {
         );
     }
     let marker = format!("VODKA-BUILD-ID:{};", manifest.build_id);
-    let source_marker = format!("ARGENLARP-PERFORMANCE:{};", manifest.source_commit);
     let executable_bytes = fs::read(&exe)?;
     ensure!(
-        manifest.build_id == format!("argenlarp-{}", &manifest.source_commit[..12])
+        valid_build_id(&manifest.build_id, &manifest.source_commit)
             && executable_bytes
                 .windows(marker.len())
-                .any(|w| w == marker.as_bytes())
-            && executable_bytes.windows(source_marker.len()).any(|w| w == source_marker.as_bytes()),
+                .any(|w| w == marker.as_bytes()),
         "VODKA commit build marker does not match the manifest"
     );
     if dependencies {
@@ -245,6 +243,14 @@ pub fn verify(exe: &Path, dependencies: bool) -> Result<Identity> {
     })
 }
 
+fn valid_build_id(id: &str, source: &str) -> bool {
+    source.len() == 40 && source.bytes().all(|b| b.is_ascii_hexdigit())
+        && id.len() <= 128
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+        && (id.starts_with(&format!("{}-", &COMMIT[..12]))
+            || id == format!("argenlarp-{}", &source[..12]))
+}
+
 /// Human-readable upstream observations prove only the named milestone.
 pub fn milestone(text: &str) -> Option<(&'static str, &'static str)> {
     if text.contains("vodka build") && text.contains("VODKA-BUILD-ID:") {
@@ -297,6 +303,10 @@ mod tests {
         assert!(!trusted_source(&"0".repeat(40), &"0".repeat(40)));
         assert!(!trusted_source("7835edb", &"0".repeat(40)));
         assert!(!trusted_source(&"x".repeat(40), &"0".repeat(40)));
+        assert!(valid_build_id("ad61e45734ef-baseline-20261213", COMMIT));
+        assert!(!valid_build_id("dev", COMMIT));
+        assert!(!valid_build_id("ad61e45734ef-unsafe;marker", COMMIT));
+        assert!(!valid_build_id("ad61e45734ef-build", ""));
     }
     #[test]
     fn renamed_foreign_binary_and_unknown_hash_are_rejected() {

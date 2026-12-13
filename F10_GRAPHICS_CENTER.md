@@ -1,0 +1,42 @@
+# F10 Graphics Center
+
+IMPLEMENTED: the existing native ArgenLARP painter and VODKA settings/input owner
+provide Graphics, Engineering, Controls, Profiles, Interface and Compatibility.
+Graphics has Display, Upscaling, Frame Generation, Quality, Performance, Picture
+and Advanced pages. Valid choices autosave before publishing runtime values.
+
+| Area | Actual implementation | Application policy |
+|---|---|---|
+| Output resolution | Active monitor modes, saved selection and successful-present acknowledgement | RESTART REQUIRED |
+| Window mode | Borderless fullscreen / framed window | LIVE SAFE unless fixed by launcher environment |
+| VSync | Host DXGI Present interval, including provider fallback | LIVE SAFE |
+| Tearing | Present flag only when enabled at swapchain creation; suppressed by VSync | LIVE SAFE |
+| HDR | Existing capability/fallback path | RESTART REQUIRED |
+| DLSS / FSR / XeSS | Existing providers, gated by initialization readiness | TRANSACTIONAL through title frame reset |
+| Upscaler scale | Native/DLAA, ultra quality, quality, balanced, performance, ultra performance; capability restrictions apply | TRANSACTIONAL |
+| FG / multiplier / Reflex | Existing provider and multiplier capability checks | LIVE SAFE; XeSS FG needs startup |
+| Frame cap | Title's supported 20/30/40/60 targets | Existing live settings hook |
+| Texture detail | User-selected full/coarser levels | Existing runtime control; never reduced automatically by this candidate |
+| Reflection quality | VODKA 0.7 field | RESTART REQUIRED because upstream reports live-change crashes |
+| Other quality fields | Actual title block writers, including shadows, lighting, water, geometry/LOD, particles and RT fields | Explicit existing live/reset/restart rules; experimental host effects remain unverified |
+| Diagnostics | GPU/driver, local/shared DXGI budgets, memory pressure, queues, pipeline/cache counts, native frame statistics | Read-only observations |
+| Named profiles | Three existing slots, atomic persistence and validated load | Per-setting policy; partial save errors are reported |
+
+Fields with no known runtime reader (`texture_quality`, `desired_fps`,
+`graphics_quality_preset`, `sharpen_intensity`) are excluded. Exclusive
+fullscreen, monitor/refresh switching and dynamic resolution are UNSUPPORTED.
+CPU worker changes and arbitrary memory-budget changes are not invented controls.
+
+The Interface page saves master notification visibility and independent pipeline
+and generated-frame overrides. Hiding compilation changes only banner drawing;
+compiler workers, priority, synchronization and cache publication continue.
+Hiding generated-frame information changes only drawing; it does not touch FG,
+multiplier, Reflex or scheduling. Explicit individual overrides can override the
+master. Presentation preferences share the sidecar but use distinct fields.
+
+Every title option retains its description and saved/running values. Additional
+host controls explain their real effect. Backend initialization is distinguished
+from successful NGX evaluation and from actual presentation.
+
+See `BUILD_VALIDATION.md` for final TESTED / VERIFIED IN GAME coverage. Reachable
+title fields do not imply that every visual effect has been verified on this GPU.

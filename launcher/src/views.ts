@@ -23,6 +23,7 @@ const paths = {
   'PC Setup': '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="m8 11 3 3 5-6M8 21h8"/>',
   Profiles: '<path d="M5 3h11l3 3v15H5zM8 3v6h8M8 21v-7h8v7"/>',
   'Save Games': '<path d="M4 4h16v16H4zM7 4v6h10V4M7 20v-6h10v6"/>',
+  Mods: '<path d="M5 3h14v18H5zM8 8h8M8 12h8M8 16h5"/>',
   Runtimes: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
   Diagnostics: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   Settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>',
@@ -83,6 +84,8 @@ export function renderPage(s: AppState): string {
       return profilesPage(s)
     case 'Save Games':
       return savesPage(s)
+    case 'Mods':
+      return `${heading('Installed components.', 'Inspect native plugins and VISE scripts without loading them.')}<section class="card"><p>Native mods are ${s.config.launch.noMods ? 'disabled' : 'enabled'} for the next launch. Change “Disable mods” in Launch options to control the native loader.</p><button data-action="inspect-mods">Inspect installed mods</button><div id="mods-inventory" aria-live="polite"></div><p class="muted">Compatibility is unverified until the plugin author and runtime ABI agree. No executable downloads or automatic file removal.</p></section>`
     case 'Keybinds':
       return keybindsPage(s)
     case 'Updates':
@@ -130,7 +133,7 @@ function play(s: AppState): string {
     .map((f) => pathField(s, f))
     .join(
       '',
-    )}${s.installation?.missingFiles.length ? `<small class="bad">Missing archives: ${e(s.installation.missingFiles.join(', '))}</small>` : ''}</section><section class="card"><div class="section-heading"><div><h2>Launch options</h2><p>Pristine VODKA v0.5.4; unsupported legacy controls are reported before launch.</p></div></div>${launchSelects
+    )}${s.installation?.missingFiles.length ? `<small class="bad">Missing archives: ${e(s.installation.missingFiles.join(', '))}</small>` : ''}</section><section class="card"><div class="section-heading"><div><h2>Launch options</h2><p>VODKA v0.7.0; unsupported legacy controls are reported before launch.</p></div></div>${launchSelects
     .slice(0, 2)
     .map((f) => launchField(s, f))
     .join('')}${launchToggles

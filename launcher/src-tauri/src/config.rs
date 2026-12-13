@@ -85,6 +85,7 @@ pub struct LaunchOptions {
     pub dlss_preset: String,
     pub log_level: String,
     pub recording_mode: String,
+    pub preparation_mode: String,
     pub collect_telemetry: bool,
     pub title_args: Vec<String>,
     #[serde(flatten)]
@@ -110,6 +111,7 @@ impl Default for LaunchOptions {
             dlss_preset: "default".into(),
             log_level: "info".into(),
             recording_mode: "default".into(),
+            preparation_mode: "balanced".into(),
             collect_telemetry: false,
             title_args: Vec::new(),
             extra: BTreeMap::new(),
@@ -303,7 +305,7 @@ impl Config {
         // Separate VODKA data/cache from historical ArgenLARP caches and saves.
         let runtime_data = env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .map(|p| p.join("ArgenLARP/VODKA/0.5.4"))
+            .map(|p| p.join("ArgenLARP/VODKA/0.7.0"))
             .unwrap_or_else(|| base.join("runtime"));
         Self {
             paths: Paths {
@@ -445,6 +447,7 @@ impl Config {
             "Panel opacity must be 80–100 percent"
         );
         let o = &self.launch;
+        ensure!(["full", "balanced", "fast"].contains(&o.preparation_mode.as_str()), "Unknown preparation mode");
         ensure!(GAME_LANGUAGES.contains(&o.game_language.as_str()), "Choose a supported game language");
         ensure!(LAUNCHER_LANGUAGES.contains(&p.language.as_str()), "Choose a supported launcher language");
         ensure!(o.kept_mips_mb.is_none_or(|v| v <= 1_048_576), "Texture retention must be 0–1048576 MiB");
@@ -617,6 +620,12 @@ fn migrate_legacy(value: &mut serde_json::Value) {
     if root.get("integration").is_some_and(|value| value == &serde_json::json!({
         "configuration_schema": 1, "runtime_provider": "vodka", "runtime_version": "0.5.4",
         "runtime_commit": "901ec6ca149c3440dbd732abfc98f64d00438ffe"
+    })) || root.get("integration").is_some_and(|value| value == &serde_json::json!({
+        "configuration_schema": 1, "runtime_provider": "vodka", "runtime_version": "0.6.0",
+        "runtime_commit": "88d765f726927340520885a15d95ec960cc3e2ce"
+    })) || root.get("integration").is_some_and(|value| value == &serde_json::json!({
+        "configuration_schema": 1, "runtime_provider": "vodka", "runtime_version": "0.7.0",
+        "runtime_commit": "ad61e45734ef790fe2de3f16e425eb566e48fc2d"
     })) {
         root.insert("integration".into(), serde_json::to_value(crate::vodka::Integration::default()).unwrap());
     }

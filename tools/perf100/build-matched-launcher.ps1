@@ -9,8 +9,8 @@ $launcher=Join-Path $product 'launcher'
 $runtime=(Resolve-Path -LiteralPath $RuntimeDirectory).Path
 $manifestPath=Join-Path $runtime 'runtime-manifest.json'
 $manifest=Get-Content -Raw -LiteralPath $manifestPath -Encoding utf8 | ConvertFrom-Json
-if($manifest.runtime_provider -ne 'vodka' -or $manifest.runtime_version -ne '0.6.0' -or
-   $manifest.runtime_commit -ne '88d765f726927340520885a15d95ec960cc3e2ce' -or
+if($manifest.runtime_provider -ne 'vodka' -or $manifest.runtime_version -ne '0.7.0' -or
+   $manifest.runtime_commit -ne 'ad61e45734ef790fe2de3f16e425eb566e48fc2d' -or
    $manifest.runtime_executable -ne 'argenlarp.exe' -or $manifest.origin -ne 'derived-source-build' -or
    -not $manifest.f10_integration -or $manifest.target_architecture -ne 'x86_64-pc-windows-msvc'){
     throw 'Runtime manifest does not match the launcher source contract'
@@ -19,7 +19,7 @@ $runtimeExe=Join-Path $runtime 'argenlarp.exe'
 if((Get-FileHash -LiteralPath $runtimeExe).Hash.ToLowerInvariant() -ne $manifest.runtime_sha256.ToLowerInvariant()){
     throw 'Runtime executable differs from its manifest'
 }
-if($manifest.cli_version -ne 'argenlarp 0.6.0+argenlarp.perf-dev'){
+if($manifest.cli_version -ne 'argenlarp 2.0.0-rc.2+vodka.0.7.0'){
     throw 'Runtime CLI identity does not match the ArgenLARP launcher contract'
 }
 foreach($member in $manifest.dependency_manifest){

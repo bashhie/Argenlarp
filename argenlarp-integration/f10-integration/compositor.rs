@@ -2,6 +2,7 @@
 //! All per-tick work reuses owned pixels; no timers, GPU resources, or input ownership.
 use super::{
     appearance::{Control, Line, View, visible_rows},
+    layout,
     motion::Value,
     tokens as t,
 };
@@ -128,31 +129,9 @@ impl Compositor {
     pub fn pointer(&mut self, p: Option<(f32, f32)>, down: bool, v: &View, reduced: bool) {
         self.pointer = p;
         self.down = down;
-        let hit = p.and_then(|(x, y)| {
-            if (962.0..1002.0).contains(&y) {
-                for (a, b) in [(1110.0, 1300.0), (1320.0, 1580.0), (1600.0, 1768.0)] {
-                    if (a..b).contains(&x) {
-                        return Some([a, 962.0, b - a, 40.0]);
-                    }
-                }
-            }
-            if (148.0..436.0).contains(&x) && (254.0..662.0).contains(&y) {
-                let n = ((y - 254.0) / 68.0).floor();
-                return Some([148.0, 254.0 + n * 68.0, 288.0, 56.0]);
-            }
-            if (472.0..1768.0).contains(&x) && (202.0..244.0).contains(&y) {
-                let w = 1296.0 / v.tabs.len().max(1) as f32;
-                return Some([472.0 + ((x - 472.0) / w).floor() * w, 202.0, w - 6.0, 42.0]);
-            }
-            if (482.0..1318.0).contains(&x) {
-                for (a, b) in visible_rows(v) {
-                    if a >= 266.0 && b <= 866.0 && (a + 4.0..b - 4.0).contains(&y) {
-                        return Some([482.0, a + 4.0, 836.0, b - a - 8.0]);
-                    }
-                }
-            }
-            None
-        });
+        let hit = p.and_then(|(x,y)| layout::target(x,y,&visible_rows(v),v.tabs.len(),v.domains.len(),
+            v.choosing.map(|choice|v.options.len().saturating_sub(choice.saturating_sub(layout::CHOICE_VISIBLE-1)))))
+            .map(|(_,rect)|rect.feedback());
         if hit != self.hover_box {
             self.hover = Value::new(0.0);
             self.hover_box = hit;
@@ -177,12 +156,8 @@ impl Compositor {
             || self.widgets.iter().any(|w| w.value.moving())
     }
     fn geo(&self) -> (f32, f32, f32) {
-        let k = (self.w as f32 / 1920.0).min(self.h as f32 / 1080.0);
-        (
-            k,
-            (self.w as f32 - 1920.0 * k) * 0.5,
-            (self.h as f32 - 1080.0 * k) * 0.5,
-        )
+        let g=layout::Transform::new(self.w as i32,self.h as i32).unwrap();
+        (g.scale,g.ox,g.oy)
     }
     pub fn advance(&mut self, dt: f32, reduced: bool) -> &[[u8; 4]] {
         if self.final_pixels.is_empty() {

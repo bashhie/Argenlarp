@@ -1,17 +1,29 @@
 param(
     [Parameter(Mandatory=$true)][string]$Worktree,
-    [Parameter(Mandatory=$true)][string]$TargetDir
+    [Parameter(Mandatory=$true)][string]$TargetDir,
+    [Parameter(Mandatory=$true)][string]$ReferenceDirectory,
+    [switch]$Candidate
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $derived = (Resolve-Path -LiteralPath $Worktree).Path
 $target = [IO.Path]::GetFullPath($TargetDir)
-$reference = Join-Path $repo 'upstream/vodka'
-if ($derived -eq (Resolve-Path -LiteralPath $reference).Path) { throw 'Use a separate derived worktree' }
-& python (Join-Path $PSScriptRoot 'vodka-native.py') verify-derived --worktree $derived
-if ($LASTEXITCODE -ne 0) { throw 'Derived source verification failed' }
-$port = Get-Content -Raw -LiteralPath (Join-Path $repo 'argenlarp-integration/f10-integration/port-provenance.json') | ConvertFrom-Json
-$buildId = '901ec6ca149c-' + [DateTimeOffset]::UtcNow.ToString('yyyyMMddHHmmss')
+$reference = (Resolve-Path -LiteralPath $ReferenceDirectory).Path
+if ($derived -eq $reference) { throw 'Use a separate derived worktree' }
+$provenancePath = Join-Path $repo 'argenlarp-integration/vodka07/provenance.json'
+$patchPath = Join-Path $repo 'argenlarp-integration/vodka07/runtime.patch'
+$port = Get-Content -Raw -LiteralPath $provenancePath | ConvertFrom-Json
+$verifyArgs = @((Join-Path $PSScriptRoot 'verify-vodka07-derived.py'), '--reference', $reference, '--worktree', $derived, '--provenance', $provenancePath, '--patch', $patchPath)
+if ($Candidate) {
+    $verifyArgs = @((Join-Path $PSScriptRoot 'verify-functional-source.py'), '--reference', $reference, '--source', $derived)
+    $renderer = Get-Content -Raw -LiteralPath (Join-Path $repo 'argenlarp-integration/whiskey/provenance.json') | ConvertFrom-Json
+}
+$ErrorActionPreference = 'Continue'
+& python @verifyArgs
+$verifyExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($verifyExit -ne 0) { throw 'VODKA 0.7.0 derived-source verification failed' }
+$buildId = 'ad61e45734ef-' + [DateTimeOffset]::UtcNow.ToString('yyyyMMddHHmmss')
 $settings = @{
     RUSTFLAGS = '-C target-cpu=x86-64-v3'
     CARGO_ENCODED_RUSTFLAGS = $null
@@ -20,6 +32,7 @@ $settings = @{
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
     VODKA_BUILD_ID = $buildId
     ARGENLARP_PATCH_SHA256 = $port.patch_sha256
+    ARGENLARP_RENDERER_PATCH_SHA256 = if ($Candidate) { $renderer.patch_sha256 } else { $null }
 }
 $previous = @{}
 $started = [DateTimeOffset]::UtcNow.ToString('o')
@@ -38,8 +51,8 @@ try {
     $ErrorActionPreference = 'Stop'
 }
 if ($buildExit -ne 0) { throw "Derived runtime build failed with exit $buildExit" }
-& python (Join-Path $PSScriptRoot 'vodka-native.py') verify-derived --worktree $derived
-if ($LASTEXITCODE -ne 0) { throw 'Source changed during build' }
+& python @verifyArgs
+if ($LASTEXITCODE -ne 0) { throw 'Derived VODKA 0.7.0 source changed during build' }
 $exe = Join-Path $target 'x86_64-pc-windows-msvc/release/argenlarp.exe'
 $bytes = [IO.File]::ReadAllBytes($exe)
 $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
@@ -50,12 +63,14 @@ try {
     $version = (& $exe --version).Trim()
     $versionExit = $LASTEXITCODE
 } finally { $ErrorActionPreference = 'Stop' }
-if ($versionExit -ne 0 -or $version -ne $port.cli_version) { throw 'Derived CLI identity mismatch' }
+if ($versionExit -ne 0 -or $version -ne 'argenlarp 2.0.0-rc.2+vodka.0.7.0') { throw 'Derived CLI identity mismatch' }
+if ($Candidate -and -not $text.Contains("ARGENLARP-RENDERER:$($renderer.patch_sha256);")) { throw 'Runtime renderer identity mismatch' }
 [ordered]@{
     command = 'cargo build --release --locked -p larp --bin argenlarp --target x86_64-pc-windows-msvc'
     worktree = $derived; upstream_commit = $port.upstream_commit; patch_sha256 = $port.patch_sha256
     runtime_executable = 'argenlarp.exe'; runtime_sha256 = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
     runtime_binary_is_pristine = $false; f10_integration = $true; build_id = $buildId
+    renderer_patch_sha256 = if ($Candidate) { $renderer.patch_sha256 } else { $null }
     profile = 'release'; architecture = 'x86_64-pc-windows-msvc'; target_cpu = 'x86-64-v3'; lto = 'fat'; codegen_units = 1
     cli_version = $version; exit_code = 0; started_utc = $started; finished_utc = [DateTimeOffset]::UtcNow.ToString('o')
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path (Split-Path -Parent $exe) 'argenlarp-runtime-build.json') -Encoding utf8

@@ -2,6 +2,7 @@ import { open, save } from '@tauri-apps/plugin-dialog'
 import { api } from './api'
 import { applyAppearance } from './palette'
 import { isEditing, shortcutChord, shortcutConflict } from './shortcuts'
+import { escapeHtml as e } from './state'
 import type {
   AppState,
   Config,
@@ -46,6 +47,7 @@ export function workspaceController(ctx: Context) {
     'refresh-saves',
     'export-saves',
     'recover-saves',
+    'inspect-mods',
   ])
   const refreshBackups = async () => {
     ctx.state().configBackups = await api<ConfigBackup[]>('configuration_backups')
@@ -91,7 +93,7 @@ export function workspaceController(ctx: Context) {
         )
         if (unsupported.length)
           throw new Error(
-            `Profile contains settings unavailable in VODKA v0.5.4: ${unsupported.join(', ')}. The profile is preserved; edit or export it for recovery.`,
+            `Profile contains settings unavailable in VODKA v0.7.0: ${unsupported.join(', ')}. The profile is preserved; edit or export it for recovery.`,
           )
         await ctx.graphics(
           Object.fromEntries(s.boot.definitions.map((d) => [d.key, profile.values[d.key] ?? 'default'])),
@@ -213,6 +215,14 @@ export function workspaceController(ctx: Context) {
     async action(name: string): Promise<boolean> {
       const s = ctx.state()
       switch (name) {
+        case 'inspect-mods': {
+          await ctx.task('Inspecting installed components…', async () => {
+            const result = await api<{ components: { name: string; kind: string; enabled: boolean; conflict: boolean }[]; warnings: string[] }>('mod_inventory', { config: s.config })
+            const view = document.querySelector('#mods-inventory')
+            if (view) view.innerHTML = result.components.map((c) => `<p><strong>${e(c.name)}</strong> · ${e(c.kind)} · ${c.enabled ? 'Enabled' : 'Disabled'}${c.conflict ? ' · CONFLICT: duplicate name' : ''}</p>`).join('') + result.warnings.map((w) => `<p>${e(w)}</p>`).join('')
+          })
+          return true
+        }
         case 'refresh-saves':
           await ctx.task('Reading installed saves…', refreshSaves)
           return true

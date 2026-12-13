@@ -40,7 +40,7 @@ class ReleasePackagingTests(unittest.TestCase):
 
     def test_source_selection_retains_build_inputs_and_excludes_private_outputs(self):
         paths = {p.relative_to(package.ROOT).as_posix() for p in package.source_paths()}
-        for required in ["Cargo.lock", "launcher/pnpm-lock.yaml", "launcher/src/fonts/archivo-latin.woff2", "upstream/vodka/LICENSE", "tools/package-release.py"]:
+        for required in ["Cargo.lock", "launcher/pnpm-lock.yaml", "launcher/src/fonts/archivo-latin.woff2", "LICENSE", "tools/package-release.py", "tools/functional-release.py"]:
             self.assertIn(required, paths)
         for forbidden in ["target/release/larp.exe", "launcher/node_modules/a.js", "notes.log", ".env", "launcher-config.json", "private.key"]:
             self.assertFalse(package.relative_safe(forbidden), forbidden)

@@ -95,6 +95,12 @@ export const launchSelects: {
   options: [string, string][]
 }[] = [
   {
+    key: 'preparationMode',
+    label: 'Pipeline preparation',
+    help: 'Full prepares the maximum useful workload; Balanced prioritizes compute and previously drawn graphics; Fast translates only. Memory limits still apply.',
+    options: [['balanced', 'Balanced'], ['full', 'Full'], ['fast', 'Fast']],
+  },
+  {
     key: 'recordingMode',
     label: 'Command recording',
     help: 'Choose the runtime default, record directly, or prepare command lists on worker threads.',

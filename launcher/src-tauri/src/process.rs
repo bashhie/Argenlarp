@@ -130,6 +130,18 @@ fn prepare_command_with_capture(config: &Config, root: &Path, kind: Kind, captur
     c.args(plan.arguments).envs(plan.environment);
     Ok(c)
 }
+
+/// Resolve launch-only values after committing this launch's edits. In
+/// particular LARP_RESOLUTION must not be captured from the previous sidecar.
+fn prepare_changed_command(config: &Config, root: &Path, kind: Kind, capture: Option<&Path>, changes: &Values) -> Result<Command> {
+    if kind == Kind::Play && !changes.is_empty() {
+        let path = compatibility::settings_path(config)?;
+        let _lock = settings::write_lock(&path)?;
+        settings::save(&path, changes)?;
+    }
+    compatibility::plan(config, root, kind)?.ensure_supported()?;
+    prepare_command_with_capture(config, root, kind, capture)
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
@@ -424,9 +436,6 @@ impl Runner {
         let lease = crate::runtime_transaction::lock(&root)?;
         crate::runtime_transaction::recover(&root)?;
         let identity = crate::vodka::verify(&config.paths.larp_exe, kind != Kind::Inspect)?;
-        if kind == Kind::Play {
-            crate::runtime_install::validate_selected(&config)?;
-        }
         crate::diagnostics::runtime_version(&config)?;
         compatibility::plan(&config, &root, kind)?.ensure_supported()?;
         let capture = if kind == Kind::Play && config.launch.collect_telemetry {
@@ -437,16 +446,25 @@ impl Runner {
                 .as_nanos();
             Some(folder.join(format!("runtime-{stamp}")))
         } else { None };
-        let mut cmd = prepare_command_with_capture(&config, &root, kind, capture.as_deref())?;
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         ensure!(
             active.child.is_none(),
             "An Argenlarp operation is already running"
         );
-        // Never write the settings file while the game can write it.
-        if kind == Kind::Play && !changes.is_empty() {
-            settings::save(&compatibility::settings_path(&config)?, &changes)?;
+        // Never write settings while the owned game can write them. Construct
+        // argv/env only after the edits, avoiding a one-launch resolution lag.
+        let mut cmd = prepare_changed_command(&config, &root, kind, capture.as_deref(), &changes)?;
+        if kind == Kind::Play {
+            crate::runtime_install::validate_selected(&config)?;
         }
+        let requested = cmd.get_envs().find(|(k, _)| *k == "LARP_RESOLUTION")
+            .and_then(|(_, v)| v).map(|v| v.to_string_lossy().into_owned());
+        if kind == Kind::Play && let Some(size) = &requested {
+            crate::resolution_transaction::validate_display(size)?;
+        }
+        let mut output_transaction = if kind == Kind::Play {
+            crate::resolution_transaction::Transaction::begin(&compatibility::settings_path(&config)?, requested)?
+        } else { None };
         let mut log = if config.preferences.disk_logging {
             fs::create_dir_all(base.join("logs"))?;
             Some(
@@ -462,6 +480,7 @@ impl Runner {
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(error) => {
+                if let Some(t) = output_transaction.as_mut() { t.failed_startup()?; }
                 active.status = Status {
                     phase: "PROCESS_CREATION_FAILED",
                     kind: Some(kind),
@@ -570,6 +589,13 @@ impl Runner {
                 }
                 let mut a = runner.active.lock().unwrap_or_else(|e| e.into_inner());
                 for l in &lines {
+                    if let Some(t) = output_transaction.as_mut() {
+                        match t.observe(&l.text) {
+                            Ok(true) => { a.status.milestones_ms.entry("OUTPUT_PRESENTED".into()).or_insert(started.elapsed().as_millis()); }
+                            Err(e) => { a.status.message = format!("Output confirmation failed: {e:#}"); }
+                            _ => {}
+                        }
+                    }
                     if kind == Kind::Play
                         && let Some(phase) = runtime_phase(runtime_stage, &l.text)
                     {
@@ -661,6 +687,13 @@ impl Runner {
                     && (disconnected
                         || exited_at.is_some_and(|at| at.elapsed() > Duration::from_secs(1)))
                 {
+                    if let Some(t) = output_transaction.as_mut() {
+                        match t.failed_startup() {
+                            Ok(true) => { a.status.message.push_str("; unconfirmed output restored to last presented size (or title default)"); }
+                            Err(e) => { a.status.message.push_str(&format!("; output rollback failed: {e:#}")); }
+                            _ => {}
+                        }
+                    }
                     let completion = Line {
                         source: "launcher",
                         text: format!("{}; exit_code={:?}", a.status.message, a.status.exit_code),
@@ -726,6 +759,22 @@ fn close_windows(_: u32) {}
 mod tests {
     use super::*;
     #[test]
+    fn this_launch_uses_the_new_resolution_and_rejects_invalid_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = Config::default();
+        c.paths.data_dir = dir.path().to_owned();
+        c.paths.larp_exe = "C:/Runtime/argenlarp.exe".into();
+        let root = Path::new("C:/Runtime");
+        let file = compatibility::settings_path(&c).unwrap();
+        settings::save(&file, &Values::from([("resolution".into(), "1920x1080".into())])).unwrap();
+        let changes = Values::from([("resolution".into(), "1280x720".into())]);
+        let cmd = prepare_changed_command(&c, root, Kind::Play, None, &changes).unwrap();
+        assert_eq!(cmd.get_envs().find(|(k, _)| *k == "LARP_RESOLUTION").unwrap().1.unwrap(), "1280x720");
+        let bad = Values::from([("resolution".into(), "17x0".into())]);
+        assert!(prepare_changed_command(&c, root, Kind::Play, None, &bad).is_err());
+        assert_eq!(settings::load(&file).unwrap()["resolution"], "1280x720");
+    }
+    #[test]
     fn capture_arguments_precede_title_arguments_and_recording_modes_reach_the_runtime() {
         let mut c = Config::default();
         c.paths.larp_exe = "C:/Runtime/argenlarp.exe".into();
@@ -776,7 +825,8 @@ mod tests {
         let cmd = prepare_command(&Config::default(), Path::new("."), Kind::Shaders).unwrap();
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args[0], "prepare-shaders");
-        assert!(args.contains(&std::ffi::OsStr::new("--pipelines")));
+        assert!(args.contains(&std::ffi::OsStr::new("--prepare-mode")));
+        assert!(args.contains(&std::ffi::OsStr::new("balanced")));
     }
     #[test]
     fn progress_matches_compatible_runtime_output() {

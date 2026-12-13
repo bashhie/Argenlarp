@@ -1087,7 +1087,7 @@ fn legacy_paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     c.text(
         geo.x(34.0),
         geo.y(140.0),
-        if v.pad { "LT / RT  Sections    LB / RB  Pages    Right stick  Details" } else { "HOME / END  Sections    Q / E  Pages    F5 Apply    F6 Cancel    Ctrl + Up / Down  Details" },
+        if v.pad { "LB / RB  Pages    A  Select    B  Back" } else { "HOME / END  Sections    Q / E  Pages    ENTER  Select    ESC  Back    Changes autosave" },
         qf,
         DIM,
     );
@@ -1441,10 +1441,10 @@ fn legacy_paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     // The foot: what the menu says, and the buttons.
     let foot_mid = geo.y(1036.0);
     let foot_px = geo.px(22.0);
-    let mut right = geo.x(1250.0);
+    let right = geo.x(1250.0);
     for (x0, x1, label, color) in [
-        (1290.0, 1510.0, "APPLY  /  F5", tokens::ACCENT),
-        (1530.0, 1740.0, "CANCEL  /  F6", tokens::RAISED),
+        (1290.0, 1510.0, "AUTOSAVE", tokens::ACCENT),
+        (1530.0, 1740.0, "SAVED PER CHANGE", tokens::RAISED),
         (1760.0, 1890.0, "CLOSE", tokens::RAISED),
     ] {
         c.round_rect(

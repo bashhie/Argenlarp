@@ -1,0 +1,5058 @@
+diff --git a/apps/larp/Cargo.toml b/apps/larp/Cargo.toml
+--- a/apps/larp/Cargo.toml
++++ b/apps/larp/Cargo.toml
+@@ -8,7 +8,7 @@
+ publish.workspace = true
+ 
+ [[bin]]
+-name = "vodka"
++name = "argenlarp"
+ path = "src/main.rs"
+ 
+ [dependencies]
+diff --git a/apps/larp/build.rs b/apps/larp/build.rs
+--- a/apps/larp/build.rs
++++ b/apps/larp/build.rs
+@@ -39,6 +39,10 @@
+     }
+     replacements();
+     build_id();
++    println!("cargo:rerun-if-env-changed=ARGENLARP_PATCH_SHA256");
++    let patch = std::env::var("ARGENLARP_PATCH_SHA256").expect("Build with the ArgenLARP integration identity");
++    assert!(patch.len() == 64 && patch.bytes().all(|b| b.is_ascii_hexdigit()));
++    println!("cargo:rustc-env=ARGENLARP_PATCH_SHA256={patch}");
+ }
+ 
+ /// Embeds `VODKA_BUILD_ID` (set by `scripts/build-release.ps1` to the commit
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -75,11 +75,13 @@
+ #[used]
+ static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+ 
++#[used]
++static ARGENLARP_ID: &str = concat!("ARGENLARP-INTEGRATION:", env!("ARGENLARP_PATCH_SHA256"), ";");
+ #[derive(Parser)]
+ #[command(
+-    name = "vodka",
+-    version,
+-    about = "VODKA — Run an Xbox Series title natively on Windows"
++    name = "argenlarp",
++    version = "2.0.0-rc.2+vodka.0.7.0",
++    about = "ArgenLARP — native Windows runtime based on VODKA 0.7.0"
+ )]
+ struct Cli {
+     #[command(subcommand)]
+@@ -188,6 +190,9 @@
+         /// programs share, or to run as a smaller card.
+         #[arg(long, value_name = "MB")]
+         card_budget: Option<u64>,
++        /// Write native source-frame intervals, separate from generated presents.
++        #[arg(long)]
++        performance_output: Option<PathBuf>,
+         /// Arguments for the title, after `--` (it reads the whole command
+         /// line; a title that relaunches itself passes some).
+         #[arg(last = true)]
+@@ -237,7 +242,8 @@
+     ))]
+     std::hint::black_box("VODKA-CPU:x86-64-v3;");
+     // Logs the whole marker so link-time optimisation cannot drop its text.
+-    tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
++    tracing::info!(build = std::hint::black_box(BUILD_ID), "ArgenLARP runtime (VODKA 0.7.0)");
++    tracing::info!(integration = std::hint::black_box(ARGENLARP_ID), "ArgenLARP F10 integration");
+     larp_tracy::thread_name("larp-main");
+     larp_tracy::wait_for_profiler();
+     let cli = Cli::parse();
+@@ -295,8 +301,13 @@
+             console,
+             stream_budget,
+             card_budget,
++            performance_output,
+             title_args,
+         } => {
++            if let Some(directory)=performance_output {
++                larp_core::ensure_outside_repo(&directory)?;
++                larp_gpu::measurement::enable(&directory)?;
++            }
+             // Mods load before the title is mapped and started, as LarpCity's do.
+             if execute {
+                 mods::start_ultrawide(exe.parent());
+diff --git a/apps/larp/tests/shader_output.rs b/apps/larp/tests/shader_output.rs
+--- a/apps/larp/tests/shader_output.rs
++++ b/apps/larp/tests/shader_output.rs
+@@ -30,7 +30,7 @@
+ 
+ #[test]
+ fn cargo_binary_finds_compiled_replacements_without_an_override() {
+-    let exe = Path::new(env!("CARGO_BIN_EXE_vodka"));
++    let exe = Path::new(env!("CARGO_BIN_EXE_argenlarp"));
+     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+     let result = Command::new(exe)
+         .env_remove("LARP_SHADER_REPLACE")
+diff --git a/crates/larp-hle/src/settings/menu.rs b/crates/larp-hle/src/settings/menu.rs
+--- a/crates/larp-hle/src/settings/menu.rs
++++ b/crates/larp-hle/src/settings/menu.rs
+@@ -6,6 +6,8 @@
+ //! or keyboard input. Drawn by `larp_gpu::overlay`.
+ 
+ mod fov;
++#[path = "argenlarp/bridge.rs"]
++pub(super) mod argenlarp;
+ 
+ use std::time::{Duration, Instant};
+ 
+@@ -109,6 +111,7 @@
+ #[derive(Default)]
+ pub(super) struct Menu {
+     open: bool,
++    center: argenlarp::Center,
+     page: usize,
+     /// Per page: the option the cursor is on and the first one shown.
+     cursor: [usize; PAGE_COUNT],
+@@ -264,11 +267,13 @@
+             close(s);
+         } else {
+             s.menu.open = true;
++            argenlarp::opened(s);
+             s.menu.swallow = false;
+             show(s);
+         }
+         return true;
+     }
++    if s.menu.open && argenlarp::raw_input(s, raw_vks) { s.menu.held = held; show(s); return true; }
+     if !s.menu.open {
+         if s.menu.swallow && anything {
+             return true;
+@@ -291,7 +296,7 @@
+         _ => {}
+     }
+     if act != 0 {
+-        act_on(s, act);
++        if argenlarp::owns_fov(s, act) { act_on(s, act); } else { argenlarp::act_on(s, act); }
+         if s.menu.open {
+             show(s);
+         }
+@@ -302,7 +307,8 @@
+ }
+ 
+ fn close(s: &mut State) {
+-    fov::cancel(s);
++    argenlarp::close(s);
++    fov::cancel_current(s);
+     s.menu.slider = None;
+     mnk::set_capturing_rebind(false);
+     s.menu.open = false;
+@@ -868,7 +874,10 @@
+ }
+ 
+ /// The panel for the menu as it stands, shown from the next present.
+-fn show(s: &mut State) {
++fn show(s: &mut State) { argenlarp::show(s); }
++
++#[allow(dead_code)]
++fn show_native(s: &mut State) {
+     let page = s.menu.page;
+     let mut previous = s.menu.slider.take();
+     if page == CONTROLS_PAGE {
+@@ -1107,3 +1116,8 @@
+         }
+     }
+ }
++
++pub fn pointer_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
++    argenlarp::pointer_message(hwnd, message, wparam, lparam)
++}
++pub fn shutdown_ui() { argenlarp::window::shutdown(); }
+diff --git a/crates/larp-hle/src/settings/menu/fov.rs b/crates/larp-hle/src/settings/menu/fov.rs
+--- a/crates/larp-hle/src/settings/menu/fov.rs
++++ b/crates/larp-hle/src/settings/menu/fov.rs
+@@ -73,19 +73,22 @@
+     ours(def.target, pick(index).map(|i| def.choices[i].value));
+ }
+ 
+-pub(super) fn cancel(s: &mut State) {
+-    if let Some(slider) = &mut s.menu.slider
+-        && s.menu.edit.take().is_some()
+-    {
+-        slider.dragging = false;
+-        let opt = &s.opts[slider.option];
++pub(super) fn cancel(s: &mut State, option: usize) {
++    if s.menu.edit.take().is_some() {
++        if let Some(slider) = &mut s.menu.slider { slider.dragging = false; }
++        let opt = &s.opts[option];
+         ours(opt.def.target, opt.written());
+     }
++}
++
++pub(super) fn cancel_current(s: &mut State) {
++    let option = super::on_page(s, s.menu.page).get(s.menu.cursor[s.menu.page]).copied();
++    if let Some(option) = option { cancel(s, option); }
+ }
+ 
+ pub(super) fn adjust(s: &mut State, o: usize, index: usize, act: u32) {
+     if act & BACK != 0 {
+-        cancel(s);
++        cancel(s, o);
+     } else if act & CONFIRM != 0 {
+         s.menu.edit = None;
+         if let Some(slider) = &mut s.menu.slider {
+@@ -148,7 +151,8 @@
+     else {
+         let cancel_drag = slider.dragging;
+         if cancel_drag {
+-            cancel(s);
++            let option = slider.option;
++            cancel(s, option);
+         }
+         return cancel_drag;
+     };
+@@ -267,6 +271,8 @@
+ 
+         s.menu.open = true;
+         show(&mut s);
++        // The ArgenLARP compositor owns pointer hit-testing; this isolated helper test supplies its native slider state.
++        s.menu.slider = Some(Slider::new(0, 0));
+         assert!(!drag(&mut s, 3.0, true));
+         assert!(drag(&mut s, f32::from(START), true));
+         assert_eq!(first_person_fov(), None);
+diff --git a/crates/larp-hle/src/settings.rs b/crates/larp-hle/src/settings.rs
+--- a/crates/larp-hle/src/settings.rs
++++ b/crates/larp-hle/src/settings.rs
+@@ -34,7 +34,7 @@
+ 
+ pub use menu::{
+     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
+-    input_with_keys,
++    input_with_keys, pointer_message, shutdown_ui,
+ };
+ 
+ /// An option's value: one of its choices, or `None`, the title's own (the
+@@ -134,6 +134,9 @@
+ // Whole degrees, with zero reserved for the game's own camera. The camera
+ // reads this on its hot path, including during an uncommitted F10 preview.
+ static FIRST_PERSON_FOV: AtomicU8 = AtomicU8::new(0);
++static FIRST_PERSON_FOV_SUPPORTED: AtomicBool = AtomicBool::new(false);
++pub fn first_person_fov_supported() -> bool { FIRST_PERSON_FOV_SUPPORTED.load(Ordering::Relaxed) }
++pub fn set_first_person_fov_supported() { FIRST_PERSON_FOV_SUPPORTED.store(true, Ordering::Relaxed); }
+ 
+ /// Horizontal first-person FOV at 16:9, or None to leave the game in control.
+ pub fn first_person_fov() -> Option<f32> {
+@@ -405,6 +408,7 @@
+ /// if there is none, and says in the log what it changes. Call before the
+ /// title runs.
+ pub fn load(path: PathBuf) {
++    menu::argenlarp::graphics::load(&path);
+     let text = match read_settings(&path) {
+         Ok(Some(text)) => text,
+         Ok(None) => {
+@@ -1243,6 +1247,11 @@
+             .position(|s| s.target == Target::PanelScale)
+             .unwrap();
+         press(TOGGLE);
++        input_with_keys(0, true, &[0x45]); input_with_keys(0, false, &[]);
++        input_with_keys(0, true, &[0x45]); input_with_keys(0, false, &[]);
++        input_with_keys(0, true, &[0x45]); input_with_keys(0, false, &[]);
++        input_with_keys(0, true, &[0x45]); input_with_keys(0, false, &[]);
++        let row = menu::argenlarp::test_option_row(&state(), Target::PanelScale);
+         for _ in 0..row {
+             press(DOWN);
+         }
+@@ -1460,7 +1469,9 @@
+             assert!(input(action, true));
+             input(0, false);
+         };
++        larp_gpu::center::set_adapter("NVIDIA test capability", 0x10de, 0x2d04, Some(1));
+         press(TOGGLE);
++        input_with_keys(0, true, &[0x45]); input_with_keys(0, false, &[]);
+         press(CONFIRM);
+         press(RIGHT);
+         press(CONFIRM);
+diff --git a/crates/larp-hle/Cargo.toml b/crates/larp-hle/Cargo.toml
+--- a/crates/larp-hle/Cargo.toml
++++ b/crates/larp-hle/Cargo.toml
+@@ -20,6 +20,7 @@
+ zlib-rs.workspace = true
+ blake3.workspace = true
+ tracing.workspace = true
++serde_json = "1.0"
+ larp-tracy.workspace = true
+ # DualSense audio haptics (`gameinput/haptics.rs`, from larpcity/larp).
+ windows = { workspace = true, features = [
+diff --git a/crates/larp-gpu/Cargo.toml b/crates/larp-gpu/Cargo.toml
+--- a/crates/larp-gpu/Cargo.toml
++++ b/crates/larp-gpu/Cargo.toml
+@@ -25,6 +25,7 @@
+     "Win32_Graphics_Dxgi",
+     "Win32_Graphics_Dxgi_Common",
+     "Win32_Graphics_Gdi",
++    "Win32_Devices_Display",
+     "Win32_Security",
+     "Win32_System_LibraryLoader",
+     "Win32_System_Threading",
+diff --git a/apps/larp/src/first_person_fov.rs b/apps/larp/src/first_person_fov.rs
+--- a/apps/larp/src/first_person_fov.rs
++++ b/apps/larp/src/first_person_fov.rs
+@@ -224,6 +224,7 @@
+     match unsafe { callhook::redirect_call(base + PUBLISH_CALL, base + PUBLISH, before_publish) } {
+         Ok(()) => {
+             BASE.store(base, Ordering::Release);
++            larp_hle::settings::set_first_person_fov_supported();
+             tracing::debug!("first-person FOV: camera handoff at title+{PUBLISH_CALL:#x}");
+         }
+         Err(e) => tracing::warn!("first-person FOV disabled: {e}"),
+diff --git a/crates/larp-hle/src/modules/lifecycle.rs b/crates/larp-hle/src/modules/lifecycle.rs
+--- a/crates/larp-hle/src/modules/lifecycle.rs
++++ b/crates/larp-hle/src/modules/lifecycle.rs
+@@ -192,6 +192,7 @@
+     if larp_gpu::alt_enter(hwnd, message, wparam, lparam) {
+         return 0;
+     }
++    if let Some(handled) = crate::settings::pointer_message(hwnd, message, wparam, lparam) { return handled; }
+     // Mouse and keyboard (`gameinput::mnk`): buttons, the wheel, the cursor.
+     if let Some(handled) = larp_gpu::window_input(hwnd, message, wparam, lparam) {
+         return handled;
+@@ -319,6 +320,7 @@
+ 
+ fn end() {
+     // Release stiff DualSense triggers and stop pad rumble before ending.
++    crate::settings::shutdown_ui();
+     super::gameinput::shutdown();
+     // Compiled host pipelines kept for the next run.
+     larp_gpu::pipeline::save_pipeline_cache();
+diff --git a/crates/larp-hle/src/settings/argenlarp/appearance.rs b/crates/larp-hle/src/settings/argenlarp/appearance.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-hle/src/settings/argenlarp/appearance.rs
+@@ -0,0 +1,1615 @@
++//! Original ArgenLARP F10 GDI painter extracted from settings/look.rs (GPL-3.0-or-later).
++//! Generated by tools/prepare-vodka-f10.py. Native window transport replaces GPU coupling.
++#![allow(dead_code)]
++use super::tokens;
++use std::{collections::HashMap, ffi::c_void};
++fn char_width(ch: char) -> usize {
++    if (ch as u32) >= 0x2E80 { 2 } else { 1 }
++}
++#[derive(Clone, Copy)]
++pub(super) enum Control {
++    /// Off or on, as a switch.
++    Switch(bool),
++    /// One of a list: the value, its place ("2 / 5") and both arrows.
++    Choice,
++    Slider {
++        position: usize,
++        steps: usize,
++    },
++    ReadOnly,
++    Action,
++}
++
++/// A line of the list as it is laid out.
++#[derive(Clone)]
++pub(super) enum Line {
++    Heading(String),
++    Row {
++        label: String,
++        value: String,
++        values: Vec<String>,
++        control: Control,
++        dim: bool,
++        pending: bool,
++    },
++}
++
++/// What the picture shows, read from the state under its lock, so that the
++/// painting (at the present) needs nothing of it.
++#[derive(Clone)]
++pub(super) struct View {
++    pub(super) chinese: bool,
++    pub(super) title: String,
++    pub(super) tabs: Vec<String>,
++    pub(super) tab: usize,
++    pub(super) lines: Vec<Line>,
++    pub(super) picked: usize,
++    pub(super) help_title: String,
++    pub(super) help_text: String,
++    pub(super) options: Vec<(String, bool)>,
++    /// The option the cursor is on while a value is chosen from the list.
++    pub(super) choosing: Option<usize>,
++    pub(super) notes: Vec<String>,
++    pub(super) foot_note: Option<String>,
++    pub(super) pad: bool,
++    pub(super) ask_reset: bool,
++    pub(super) domains: Vec<String>,
++    pub(super) domain: usize,
++    pub(super) query: String,
++    pub(super) graph: Vec<f32>,
++    pub(super) modal: Option<(String, String)>,
++    pub(super) detail: usize,
++    pub(super) see: u8,
++    /// The text's own scale (letters and button prompts, not the layout).
++    pub(super) text: f32,
++    pub(super) status: String,
++    pub(super) words: Words,
++}
++
++/// The look's own words in the language shown.
++#[derive(Clone)]
++pub(super) struct Words {
++    pub(super) options: String,
++    pub(super) buttons: [(String, char); 5],
++    pub(super) reset_title: String,
++    pub(super) reset_text: String,
++    pub(super) yes: String,
++    pub(super) no: String,
++}
++
++fn upper(text: &str, chinese: bool) -> String {
++    if chinese {
++        text.to_owned()
++    } else {
++        text.to_uppercase()
++    }
++}
++
++type Rgb = tokens::Rgb;
++
++// ARGENLARP brand palette: obsidian background, lime action state, mint
++// secondary state, warm off-white text, and blue-slate surfaces.
++const PLUM_TL: Rgb = tokens::BACKGROUND;
++const PLUM_BL: Rgb = tokens::BACKGROUND;
++const PLUM_TR: Rgb = tokens::BACKGROUND;
++const PLUM_BR: Rgb = tokens::BACKGROUND;
++const SURFACE: Rgb = tokens::SURFACE;
++const WHITE: Rgb = tokens::TEXT;
++const IVORY: Rgb = tokens::TEXT;
++const LILAC: Rgb = tokens::SECONDARY;
++const INK: Rgb = tokens::INK;
++const PINK: Rgb = tokens::WARNING;
++const DIM: Rgb = tokens::MUTED;
++
++const TITLE_FACE: &str = tokens::HEAD_FACE;
++const HEAD_FACE: &str = tokens::HEAD_FACE;
++const BODY_FACE: &str = tokens::BODY_FACE;
++const CHINESE_FACE: &str = tokens::CHINESE_FACE;
++
++#[repr(C)]
++struct BitmapInfoHeader {
++    size: u32,
++    width: i32,
++    height: i32,
++    planes: u16,
++    bit_count: u16,
++    compression: u32,
++    size_image: u32,
++    x_pels_per_meter: i32,
++    y_pels_per_meter: i32,
++    clr_used: u32,
++    clr_important: u32,
++}
++
++#[repr(C)]
++struct BitmapInfo {
++    header: BitmapInfoHeader,
++    colors: [u32; 1],
++}
++
++#[repr(C)]
++struct GdiSize {
++    cx: i32,
++    cy: i32,
++}
++
++#[link(name = "gdi32")]
++unsafe extern "system" {
++    fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
++    fn DeleteDC(hdc: *mut c_void) -> i32;
++    fn CreateDIBSection(
++        hdc: *mut c_void,
++        info: *const BitmapInfo,
++        usage: u32,
++        bits: *mut *mut c_void,
++        section: *mut c_void,
++        offset: u32,
++    ) -> *mut c_void;
++    fn SelectObject(hdc: *mut c_void, object: *mut c_void) -> *mut c_void;
++    fn DeleteObject(object: *mut c_void) -> i32;
++    #[allow(clippy::too_many_arguments)]
++    fn CreateFontW(
++        height: i32,
++        width: i32,
++        escapement: i32,
++        orientation: i32,
++        weight: i32,
++        italic: u32,
++        underline: u32,
++        strikeout: u32,
++        charset: u32,
++        out_precision: u32,
++        clip_precision: u32,
++        quality: u32,
++        pitch_and_family: u32,
++        face: *const u16,
++    ) -> *mut c_void;
++    fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
++    fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
++    fn TextOutW(hdc: *mut c_void, x: i32, y: i32, text: *const u16, count: i32) -> i32;
++    fn GetTextExtentPoint32W(
++        hdc: *mut c_void,
++        text: *const u16,
++        count: i32,
++        size: *mut GdiSize,
++    ) -> i32;
++    fn GdiFlush() -> i32;
++    fn GetCurrentObject(hdc: *mut c_void, kind: u32) -> *mut c_void;
++}
++
++const TRANSPARENT: i32 = 1;
++const ANTIALIASED_QUALITY: u32 = 4;
++const DEFAULT_CHARSET: u32 = 1;
++
++type Font = (&'static str, u32, i32);
++struct Fonts(HashMap<Font, *mut c_void>);
++impl Drop for Fonts {
++    fn drop(&mut self) {
++        for font in self.0.values() {
++            unsafe {
++                DeleteObject(*font);
++            }
++        }
++    }
++}
++thread_local! {static FONT_CACHE:std::cell::RefCell<Fonts>=std::cell::RefCell::new(Fonts(HashMap::new()));}
++pub(super) fn clear_fonts() {
++    FONT_CACHE.with(|cache| {
++        cache.borrow_mut().0.clear_with_delete();
++    });
++}
++trait DeleteFonts {
++    fn clear_with_delete(&mut self);
++}
++impl DeleteFonts for HashMap<Font, *mut c_void> {
++    fn clear_with_delete(&mut self) {
++        for (_, font) in self.drain() {
++            unsafe {
++                DeleteObject(font);
++            }
++        }
++    }
++}
++
++/// A DIB section to paint on: shapes into its pixels, text with GDI as it
++/// comes (GDI leaves the alpha byte of the pixels it touched at 0, which
++/// [`Canvas::finish`] makes solid).
++pub(super) struct Canvas {
++    dc: *mut c_void,
++    bitmap: *mut c_void,
++    old: *mut c_void,
++    old_font: *mut c_void,
++    bits: *mut u8,
++    w: i32,
++    h: i32,
++    fonts: HashMap<Font, *mut c_void>,
++    chinese: bool,
++}
++
++impl Canvas {
++    pub(super) fn new(w: u32, h: u32, chinese: bool) -> Option<Canvas> {
++        let info = BitmapInfo {
++            header: BitmapInfoHeader {
++                size: size_of::<BitmapInfoHeader>() as u32,
++                width: w as i32,
++                height: -(h as i32),
++                planes: 1,
++                bit_count: 32,
++                compression: 0,
++                size_image: 0,
++                x_pels_per_meter: 0,
++                y_pels_per_meter: 0,
++                clr_used: 0,
++                clr_important: 0,
++            },
++            colors: [0],
++        };
++        // SAFETY: a DC and a DIB section of our own, released in `drop`.
++        unsafe {
++            let dc = CreateCompatibleDC(std::ptr::null_mut());
++            if dc.is_null() {
++                return None;
++            }
++            let mut bits: *mut c_void = std::ptr::null_mut();
++            let bitmap = CreateDIBSection(dc, &info, 0, &mut bits, std::ptr::null_mut(), 0);
++            if bitmap.is_null() || bits.is_null() {
++                DeleteDC(dc);
++                return None;
++            }
++            let old = SelectObject(dc, bitmap);
++            SetBkMode(dc, TRANSPARENT);
++            Some(Canvas {
++                dc,
++                bitmap,
++                old,
++                bits: bits.cast(),
++                w: w as i32,
++                h: h as i32,
++                old_font: GetCurrentObject(dc, 6),
++                fonts: FONT_CACHE.with(|cache| std::mem::take(&mut cache.borrow_mut().0)),
++                chinese,
++            })
++        }
++    }
++
++    fn px(&mut self) -> &mut [u8] {
++        // SAFETY: the DIB section's pixels, 4 bytes each, ours while the canvas lives; GDI's
++        // drawing so far is finished first.
++        unsafe {
++            GdiFlush();
++            std::slice::from_raw_parts_mut(self.bits, (self.w * self.h * 4) as usize)
++        }
++    }
++
++    fn font(&mut self, (face, px, weight): Font) -> *mut c_void {
++        let face = if self.chinese { CHINESE_FACE } else { face };
++        *self.fonts.entry((face, px, weight)).or_insert_with(|| {
++            let name: Vec<u16> = face.encode_utf16().chain([0]).collect();
++            // SAFETY: a font of our own, deleted in `drop`.
++            unsafe {
++                CreateFontW(
++                    -(px as i32),
++                    0,
++                    0,
++                    0,
++                    weight,
++                    0,
++                    0,
++                    0,
++                    DEFAULT_CHARSET,
++                    0,
++                    0,
++                    ANTIALIASED_QUALITY,
++                    0,
++                    name.as_ptr(),
++                )
++            }
++        })
++    }
++
++    pub(super) fn width(&mut self, text: &str, font: Font) -> f32 {
++        let f = self.font(font);
++        let wide: Vec<u16> = text.encode_utf16().collect();
++        let mut size = GdiSize { cx: 0, cy: 0 };
++        // SAFETY: our DC and font; the text and size are ours.
++        unsafe {
++            SelectObject(self.dc, f);
++            GetTextExtentPoint32W(self.dc, wide.as_ptr(), wide.len() as i32, &mut size);
++        }
++        size.cx as f32
++    }
++
++    /// Text at `x` with its middle at `mid`.
++    pub(super) fn text(&mut self, x: f32, mid: f32, text: &str, font: Font, (r, g, b): Rgb) {
++        let f = self.font(font);
++        let wide: Vec<u16> = text.encode_utf16().collect();
++        let top = mid - font.1 as f32 * if font.0 == BODY_FACE { 0.70 } else { 0.62 };
++        // SAFETY: our DC and font; the text is ours.
++        unsafe {
++            SelectObject(self.dc, f);
++            SetTextColor(
++                self.dc,
++                u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16,
++            );
++            TextOutW(
++                self.dc,
++                x.round() as i32,
++                top.round() as i32,
++                wide.as_ptr(),
++                wide.len() as i32,
++            );
++        }
++    }
++
++    pub(super) fn text_right(&mut self, right: f32, mid: f32, text: &str, font: Font, rgb: Rgb) {
++        let w = self.width(text, font);
++        self.text(right - w, mid, text, font, rgb);
++    }
++
++    /// React Bits GradientText: a restrained static palette across the brand.
++    /// No perpetual shimmer, blur or additional raster pass.
++    fn gradient_text(&mut self, x: f32, mid: f32, text: &str, font: Font, from: Rgb, to: Rgb) {
++        let width = self.width(text, font).max(1.0);
++        let mut offset = 0.0;
++        for ch in text.chars() {
++            let glyph = ch.to_string();
++            self.text(
++                x + offset,
++                mid,
++                &glyph,
++                font,
++                mix_rgb(from, to, offset / width),
++            );
++            offset += self.width(&glyph, font);
++        }
++    }
++
++    /// `text` cut with "…" to fit `room`.
++    pub(super) fn fitted(&mut self, text: &str, font: Font, room: f32) -> String {
++        if self.width(text, font) <= room {
++            return text.to_owned();
++        }
++        let chars: Vec<char> = text.chars().collect();
++        for n in (0..chars.len()).rev() {
++            let cut = chars[..n].iter().collect::<String>().trim_end().to_owned() + "…";
++            if self.width(&cut, font) <= room {
++                return cut;
++            }
++        }
++        String::new()
++    }
++
++    /// `text` broken into lines no wider than `room`.
++    pub(super) fn wrap(&mut self, text: &str, font: Font, room: f32) -> Vec<String> {
++        let mut lines = Vec::new();
++        let mut line = String::new();
++        let cjk = text.chars().any(|c| char_width(c) > 1);
++        let pieces: Vec<String> = if cjk {
++            text.chars().map(String::from).collect()
++        } else {
++            text.split_whitespace()
++                .flat_map(|word| {
++                    if self.width(word, font) > room {
++                        word.chars()
++                            .map(String::from)
++                            .chain(std::iter::once(" ".into()))
++                            .collect::<Vec<_>>()
++                    } else {
++                        vec![format!("{word} ")]
++                    }
++                })
++                .collect()
++        };
++        for p in pieces {
++            let next = format!("{line}{p}");
++            if !line.is_empty() && self.width(next.trim_end(), font) > room {
++                lines.push(line.trim_end().to_owned());
++                line = p;
++            } else {
++                line = next;
++            }
++        }
++        if !line.trim().is_empty() {
++            lines.push(line.trim_end().to_owned());
++        }
++        lines
++    }
++
++    /// `rgb` over pixel `(x, y)` by `a`; `solid`: the pixel becomes as solid as that much of it.
++    fn put(px: &mut [u8], w: i32, h: i32, x: i32, y: i32, (r, g, b): Rgb, a: f32, solid: bool) {
++        if x < 0 || y < 0 || x >= w || y >= h || a <= 0.0 {
++            return;
++        }
++        let a = a.min(1.0);
++        let i = (y * w + x) as usize * 4;
++        let p = &mut px[i..i + 4];
++        p[0] = mix(p[0], b, a);
++        p[1] = mix(p[1], g, a);
++        p[2] = mix(p[2], r, a);
++        if solid {
++            let old = if p[3] == 0 { 255.0 } else { f32::from(p[3]) };
++            p[3] = (old + (255.0 - old) * a).round().clamp(1.0, 255.0) as u8;
++        }
++    }
++
++    pub(super) fn rect(
++        &mut self,
++        x0: f32,
++        y0: f32,
++        x1: f32,
++        y1: f32,
++        rgb: Rgb,
++        a: f32,
++        solid: bool,
++    ) {
++        let (w, h) = (self.w, self.h);
++        let px = self.px();
++        for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
++            let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
++            for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
++                let cx = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).clamp(0.0, 1.0);
++                Self::put(px, w, h, x, y, rgb, a * cx * cy, solid);
++            }
++        }
++    }
++
++    pub(super) fn gradient(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, left: Rgb, right: Rgb) {
++        let (w, h) = (self.w, self.h);
++        let px = self.px();
++        let span = (x1 - x0).max(1.0);
++        for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
++            let t = ((x as f32 + 0.5 - x0) / span).clamp(0.0, 1.0);
++            let cx = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).clamp(0.0, 1.0);
++            let c = mix_rgb(left, right, t);
++            for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
++                let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
++                Self::put(px, w, h, x, y, c, cx * cy, true);
++            }
++        }
++    }
++
++    fn outline(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, t: f32, rgb: Rgb, a: f32) {
++        self.rect(x0, y0, x1, y0 + t, rgb, a, true);
++        self.rect(x0, y1 - t, x1, y1, rgb, a, true);
++        self.rect(x0, y0 + t, x0 + t, y1 - t, rgb, a, true);
++        self.rect(x1 - t, y0 + t, x1, y1 - t, rgb, a, true);
++    }
++
++    /// A shape by its signed distance (negative inside) over its box, smoothed at the edge.
++    fn shape(
++        &mut self,
++        (x0, y0, x1, y1): (f32, f32, f32, f32),
++        rgb: Rgb,
++        a: f32,
++        solid: bool,
++        d: impl Fn(f32, f32) -> f32,
++    ) {
++        let (w, h) = (self.w, self.h);
++        let px = self.px();
++        for y in (y0.floor() as i32 - 1).max(0)..(y1.ceil() as i32 + 1).min(h) {
++            for x in (x0.floor() as i32 - 1).max(0)..(x1.ceil() as i32 + 1).min(w) {
++                let cover = (0.5 - d(x as f32 + 0.5, y as f32 + 0.5)).clamp(0.0, 1.0);
++                if cover > 0.0 {
++                    Self::put(px, w, h, x, y, rgb, a * cover, solid);
++                }
++            }
++        }
++    }
++
++    fn capsule(&mut self, x: f32, y: f32, w: f32, h: f32, rgb: Rgb) {
++        self.round_rect(x, y, x + w, y + h, w.min(h).max(0.0) * 0.5, rgb, 1.0);
++    }
++
++    pub(super) fn round_rect(
++        &mut self,
++        x0: f32,
++        y0: f32,
++        x1: f32,
++        y1: f32,
++        radius: f32,
++        rgb: Rgb,
++        alpha: f32,
++    ) {
++        let radius = radius
++            .min((x1 - x0).max(0.0) * 0.5)
++            .min((y1 - y0).max(0.0) * 0.5);
++        self.shape((x0, y0, x1, y1), rgb, alpha, true, |x, y| {
++            let dx = x - x.clamp(x0 + radius, x1 - radius);
++            let dy = y - y.clamp(y0 + radius, y1 - radius);
++            (dx * dx + dy * dy).sqrt() - radius
++        });
++    }
++
++    pub(super) fn round_border(
++        &mut self,
++        x0: f32,
++        y0: f32,
++        x1: f32,
++        y1: f32,
++        radius: f32,
++        rgb: Rgb,
++        alpha: f32,
++    ) {
++        self.shape((x0, y0, x1, y1), rgb, alpha, true, |x, y| {
++            let dx = (x - (x0 + x1) * 0.5).abs() - ((x1 - x0) * 0.5 - radius);
++            let dy = (y - (y0 + y1) * 0.5).abs() - ((y1 - y0) * 0.5 - radius);
++            let distance =
++                (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - radius;
++            distance.abs() - 0.65
++        });
++    }
++
++    pub(super) fn disc(&mut self, cx: f32, cy: f32, r: f32, rgb: Rgb) {
++        self.shape(
++            (cx - r, cy - r, cx + r, cy + r),
++            rgb,
++            1.0,
++            true,
++            |px, py| ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r,
++        );
++    }
++
++    fn ring(&mut self, cx: f32, cy: f32, r: f32, t: f32, rgb: Rgb) {
++        self.shape(
++            (cx - r - t, cy - r - t, cx + r + t, cy + r + t),
++            rgb,
++            1.0,
++            true,
++            |px, py| (((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r).abs() - t / 2.0,
++        );
++    }
++
++    pub(super) fn line(&mut self, (ax, ay): (f32, f32), (bx, by): (f32, f32), t: f32, rgb: Rgb) {
++        let (dx, dy) = (bx - ax, by - ay);
++        let len2 = (dx * dx + dy * dy).max(1e-6);
++        let r = t / 2.0;
++        let b = (
++            ax.min(bx) - r,
++            ay.min(by) - r,
++            ax.max(bx) + r,
++            ay.max(by) + r,
++        );
++        self.shape(b, rgb, 1.0, true, |px, py| {
++            let s = (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0);
++            ((px - ax - s * dx).powi(2) + (py - ay - s * dy).powi(2)).sqrt() - r
++        });
++    }
++
++    /// One stroke language for navigation, diagnostics and compilation. No icon font.
++    pub(super) fn icon(&mut self, kind: usize, x: f32, y: f32, s: f32, color: Rgb) {
++        let p = |a: f32, b: f32| (x + a * s, y + b * s);
++        let t = (s * 0.075).max(1.0);
++        match kind % 8 {
++            0 => {
++                // Four tiles / overview.
++                for (a, b) in [(0.08, 0.08), (0.58, 0.08), (0.08, 0.58), (0.58, 0.58)] {
++                    self.round_border(
++                        x + a * s,
++                        y + b * s,
++                        x + (a + 0.32) * s,
++                        y + (b + 0.32) * s,
++                        s * 0.07,
++                        color,
++                        1.0,
++                    );
++                }
++            }
++            1 => {
++                // Display.
++                self.round_border(x, y, x + s, y + s * 0.7, s * 0.1, color, 1.0);
++                self.line(p(0.5, 0.72), p(0.5, 0.96), t, color);
++                self.line(p(0.25, 0.96), p(0.75, 0.96), t, color);
++            }
++            2 => {
++                // Waveform.
++                let pts = [
++                    (0.0, 0.55),
++                    (0.2, 0.55),
++                    (0.36, 0.12),
++                    (0.53, 0.88),
++                    (0.7, 0.4),
++                    (1.0, 0.4),
++                ];
++                for q in pts.windows(2) {
++                    self.line(p(q[0].0, q[0].1), p(q[1].0, q[1].1), t, color);
++                }
++            }
++            3 => {
++                // Controller.
++                self.round_border(x, y + s * 0.15, x + s, y + s * 0.85, s * 0.2, color, 1.0);
++                self.line(p(0.18, 0.5), p(0.42, 0.5), t, color);
++                self.line(p(0.3, 0.38), p(0.3, 0.62), t, color);
++                self.disc(x + s * 0.7, y + s * 0.4, s * 0.055, color);
++                self.disc(x + s * 0.82, y + s * 0.6, s * 0.055, color);
++            }
++            4 => {
++                // Sliders.
++                for (yy, xx) in [(0.2, 0.3), (0.5, 0.7), (0.8, 0.45)] {
++                    self.line(p(0.0, yy), p(1.0, yy), t, color);
++                    self.disc(x + xx * s, y + yy * s, s * 0.11, color);
++                }
++            }
++            5 => {
++                // Memory / chip.
++                self.round_border(
++                    x + s * 0.2,
++                    y + s * 0.2,
++                    x + s * 0.8,
++                    y + s * 0.8,
++                    s * 0.06,
++                    color,
++                    1.0,
++                );
++                for v in [0.3, 0.5, 0.7] {
++                    self.line(p(v, 0.0), p(v, 0.2), t, color);
++                    self.line(p(v, 0.8), p(v, 1.0), t, color);
++                    self.line(p(0.0, v), p(0.2, v), t, color);
++                    self.line(p(0.8, v), p(1.0, v), t, color);
++                }
++            }
++            6 => {
++                // Check.
++                self.line(p(0.1, 0.5), p(0.4, 0.8), t * 1.2, color);
++                self.line(p(0.4, 0.8), p(0.95, 0.15), t * 1.2, color);
++            }
++            _ => {
++                // Warning / error.
++                self.line(p(0.5, 0.06), p(0.03, 0.92), t, color);
++                self.line(p(0.03, 0.92), p(0.97, 0.92), t, color);
++                self.line(p(0.97, 0.92), p(0.5, 0.06), t, color);
++                self.line(p(0.5, 0.34), p(0.5, 0.6), t, color);
++                self.disc(x + s * 0.5, y + s * 0.76, s * 0.04, color);
++            }
++        }
++    }
++
++    /// A chevron pointing left or right, its middle at `(x, y)`, `h` high.
++    fn chevron(&mut self, x: f32, y: f32, h: f32, right: bool, rgb: Rgb) {
++        let w = h * 0.45 * if right { 1.0 } else { -1.0 };
++        let t = (h * 0.13).max(1.4);
++        self.line((x - w / 2.0, y - h / 2.0), (x + w / 2.0, y), t, rgb);
++        self.line((x + w / 2.0, y), (x - w / 2.0, y + h / 2.0), t, rgb);
++    }
++
++    /// The picture as RGBA: GDI's letters (alpha left at 0) made solid.
++    pub(super) fn finish(mut self) -> Vec<[u8; 4]> {
++        self.px()
++            .chunks_exact(4)
++            .map(|p| [p[2], p[1], p[0], if p[3] == 0 { 255 } else { p[3] }])
++            .collect()
++    }
++}
++
++impl Drop for Canvas {
++    fn drop(&mut self) {
++        // SAFETY: objects created by `new` and `font`, deselected before deletion.
++        unsafe {
++            SelectObject(self.dc, self.old);
++            SelectObject(self.dc, self.old_font);
++            // Cached fonts stay on this painter thread; the TLS owner frees
++            // them at worker shutdown after all DCs have deselected them.
++            let mut fonts = std::mem::take(&mut self.fonts);
++            if fonts.len() > 96 {
++                fonts.clear_with_delete();
++            }
++            let mut returned = Some(fonts);
++            let _ =
++                FONT_CACHE.try_with(|cache| cache.borrow_mut().0.extend(returned.take().unwrap()));
++            if let Some(fonts) = returned {
++                for f in fonts.values() {
++                    DeleteObject(*f);
++                }
++            }
++            DeleteObject(self.bitmap);
++            DeleteDC(self.dc);
++        }
++    }
++}
++
++fn mix(a: u8, b: u8, t: f32) -> u8 {
++    (f32::from(a) + (f32::from(b) - f32::from(a)) * t)
++        .round()
++        .clamp(0.0, 255.0) as u8
++}
++
++fn mix_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
++    (mix(a.0, b.0, t), mix(a.1, b.1, t), mix(a.2, b.2, t))
++}
++
++pub(super) const LIST_TOP: f32 = 266.0;
++pub(super) const LIST_BOTTOM: f32 = 866.0;
++
++/// Shared by painting and GPU focus feedback, including scrolled rows.
++fn line_positions(v: &View) -> (Vec<(f32, f32)>, f32, f32) {
++    let mut y = LIST_TOP;
++    let positions: Vec<_> = v
++        .lines
++        .iter()
++        .enumerate()
++        .map(|(i, line)| {
++            if matches!(line, Line::Heading(_)) && i > 0 {
++                y += 22.0;
++            }
++            let start = y;
++            y += if matches!(line, Line::Heading(_)) {
++                52.0
++            } else {
++                76.0
++            };
++            (start, y)
++        })
++        .collect();
++    let mut scroll = 0.0;
++    if let Some(&(_, end)) = positions.get(v.picked) {
++        let first = if v.picked > 0 && matches!(v.lines[v.picked - 1], Line::Heading(_)) {
++            v.picked - 1
++        } else {
++            v.picked
++        };
++        scroll = (end - LIST_BOTTOM).max(0.0);
++        if positions[first].0 - scroll < LIST_TOP {
++            scroll = positions[first].0 - LIST_TOP;
++        }
++    }
++    (positions, y, scroll.clamp(0.0, (y - LIST_BOTTOM).max(0.0)))
++}
++
++pub(super) fn visible_rows(v: &View) -> Vec<(f32, f32)> {
++    let (rows, _, scroll) = line_positions(v);
++    rows.into_iter()
++        .map(|(a, b)| (a - scroll, b - scroll))
++        .collect()
++}
++
++/// The reference's measures scaled into the picture: `k` reference pixels to one, and the
++/// 16:9 area's corner.
++#[derive(Clone, Copy)]
++struct Geo {
++    k: f32,
++    ox: f32,
++    oy: f32,
++    /// The text's own scale ([`TEXTS`]).
++    text: f32,
++}
++
++impl Geo {
++    fn x(&self, v: f32) -> f32 {
++        self.ox + v * self.k
++    }
++    fn y(&self, v: f32) -> f32 {
++        self.oy + v * self.k
++    }
++    fn s(&self, v: f32) -> f32 {
++        v * self.k
++    }
++    fn px(&self, v: f32) -> u32 {
++        (v * self.k * self.text).round().max(8.0) as u32
++    }
++}
++
++/// A row's control at the right of the list, its middle at `mid`.
++#[allow(clippy::too_many_arguments)]
++fn draw_control(
++    c: &mut Canvas,
++    geo: Geo,
++    control: Control,
++    value: &str,
++    values: &[String],
++    mid: f32,
++    arrow_right: f32,
++    picked: bool,
++    dim: bool,
++    font: Font,
++    label_end: f32,
++    yes_no: (&str, &str),
++) {
++    let ink = if picked {
++        LILAC
++    } else if dim {
++        DIM
++    } else {
++        WHITE
++    };
++    let chevron_h = geo.s(17.0);
++    match control {
++        Control::Switch(on) => {
++            // The word, then the switch at the right.
++            let (x, wd, ht) = (geo.x(875.0), geo.s(61.0), geo.s(28.0));
++            let track = if on {
++                tokens::ACCENT
++            } else if picked {
++                (0x30, 0x41, 0x50)
++            } else {
++                (0x29, 0x34, 0x42)
++            };
++            c.capsule(x, mid - ht / 2.0, wd, ht, track);
++            let r = ht / 2.0 - geo.s(3.0);
++            let cx = if on { x + wd - ht / 2.0 } else { x + ht / 2.0 };
++            c.disc(cx, mid, r, IVORY);
++            c.text_right(
++                geo.x(855.0),
++                mid,
++                if on { yes_no.0 } else { yes_no.1 },
++                font,
++                ink,
++            );
++        }
++        Control::ReadOnly | Control::Action => {
++            let end = geo.x(945.0);
++            let shown = c.fitted(
++                value,
++                font,
++                (end - label_end - geo.s(36.0)).max(geo.s(100.0)),
++            );
++            c.text_right(end, mid, &shown, font, ink);
++        }
++        Control::Choice => {
++            // As Darner's: the value, its place in the list ("1 / 4"), then both arrows at the right.
++            let left = geo.x(arrow_right - 36.0);
++            let right = geo.x(arrow_right);
++            let at = values.iter().position(|v| v == value);
++            let mut end = geo.x(855.0);
++            if let (Some(i), true) = (at, values.len() > 1) {
++                let count = format!("{}  /  {}", i + 1, values.len());
++                c.text_right(end, mid, &count, font, ink);
++                end -= c.width(&count, font) + geo.s(26.0);
++            }
++            let room = (end - label_end - geo.s(40.0)).max(0.0);
++            let shown = c.fitted(value, font, room);
++            c.text_right(end, mid, &shown, font, ink);
++            if values.len() > 1 {
++                c.chevron(left, mid, chevron_h, false, ink);
++                c.chevron(right, mid, chevron_h, true, ink);
++            }
++        }
++        Control::Slider { .. } => {}
++    }
++}
++
++/// A button's word and its key at the foot, ending at `right`. Where it begins.
++#[allow(clippy::too_many_arguments)]
++fn foot_button(
++    c: &mut Canvas,
++    geo: Geo,
++    right: f32,
++    mid: f32,
++    word: &str,
++    key: char,
++    pad: bool,
++    px: u32,
++) -> f32 {
++    let r = geo.s(17.0) * geo.text;
++    let gap = geo.s(14.0) * geo.text;
++    let key_font = (HEAD_FACE, geo.px(19.0), 400);
++    let boxed = |c: &mut Canvas, k: &str| {
++        let kw = c.width(k, key_font);
++        let key_w = kw + geo.s(22.0);
++        c.outline(
++            right - key_w,
++            mid - r,
++            right,
++            mid + r,
++            geo.s(2.0).max(1.0),
++            WHITE,
++            1.0,
++        );
++        c.text(right - key_w + geo.s(11.0), mid, k, key_font, WHITE);
++        key_w
++    };
++    let key_w = if key == 'T' {
++        boxed(c, if pad { "LB / RB" } else { "Q / E" })
++    } else if pad {
++        let cx = right - r;
++        c.ring(cx, mid, r - geo.s(1.0), geo.s(2.2), WHITE);
++        let k = key.to_string();
++        let kf = (HEAD_FACE, geo.px(22.0), 400);
++        let kw = c.width(&k, kf);
++        c.text(cx - kw / 2.0, mid, &k, kf, WHITE);
++        2.0 * r
++    } else {
++        boxed(
++            c,
++            match key {
++                'A' => "ENTER",
++                'X' => "F6",
++                'Y' => "F5",
++                _ => "ESC",
++            },
++        )
++    };
++    let font = (HEAD_FACE, px, 400);
++    let ww = c.width(word, font);
++    let x = right - key_w - gap - ww;
++    c.text(x, mid, word, font, WHITE);
++    x
++}
++
++/// The picture of `v` for an output `w` x `h`.
++#[path = "settings_surface.rs"]
++mod surface;
++pub(super) fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
++    surface::paint(v, w, h)
++}
++fn legacy_paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
++    if w < 64 || h < 36 {
++        return None;
++    }
++    let mut c = Canvas::new(w, h, v.chinese)?;
++    let k = (w as f32 / 1920.0).min(h as f32 / 1080.0);
++    let geo = Geo {
++        k,
++        ox: (w as f32 - 1920.0 * k) / 2.0,
++        oy: (h as f32 - 1080.0 * k) / 2.0,
++        text: v.text,
++    };
++    // The background: the plum gradient (darkest bottom left, lightest top right), see-through.
++    {
++        let alpha = (255.0 * (1.0 - f32::from(v.see) / 100.0)).round() as u8;
++        let (fw, fh) = ((w.max(2) - 1) as f32, (h.max(2) - 1) as f32);
++        let px = c.px();
++        for y in 0..h as usize {
++            let t = y as f32 / fh;
++            let (l, r) = (mix_rgb(PLUM_TL, PLUM_BL, t), mix_rgb(PLUM_TR, PLUM_BR, t));
++            for x in 0..w as usize {
++                let col = mix_rgb(l, r, x as f32 / fw);
++                let i = (y * w as usize + x) * 4;
++                px[i..i + 4].copy_from_slice(&[col.2, col.1, col.0, alpha]);
++            }
++        }
++    }
++    let line_t = geo.s(1.5).max(1.0);
++    let tab_font = (TITLE_FACE, geo.px(27.0), 400);
++    let heading_font = (HEAD_FACE, geo.px(27.0), tokens::WEIGHT_STRONG);
++    let label_font = (BODY_FACE, geo.px(23.0), 400);
++    let help_font = (BODY_FACE, geo.px(23.0), 400);
++    let help_strong = (BODY_FACE, geo.px(23.0), 600);
++
++    // Two restrained surfaces; no screen blur, shadows or animated backgrounds.
++    c.round_rect(
++        geo.x(18.0),
++        geo.y(162.0),
++        geo.x(1012.0),
++        geo.y(950.0),
++        geo.s(16.0),
++        SURFACE,
++        0.90,
++    );
++    c.round_rect(
++        geo.x(1148.0),
++        geo.y(162.0),
++        geo.x(1898.0),
++        geo.y(978.0),
++        geo.s(16.0),
++        SURFACE,
++        0.90,
++    );
++    c.round_border(
++        geo.x(18.0),
++        geo.y(162.0),
++        geo.x(1012.0),
++        geo.y(950.0),
++        geo.s(tokens::RADIUS),
++        tokens::BORDER,
++        0.85,
++    );
++    c.round_border(
++        geo.x(1148.0),
++        geo.y(162.0),
++        geo.x(1898.0),
++        geo.y(978.0),
++        geo.s(tokens::RADIUS),
++        tokens::BORDER,
++        0.85,
++    );
++    c.gradient(
++        geo.x(34.0),
++        geo.y(121.0),
++        geo.x(985.0),
++        geo.y(122.5),
++        LILAC,
++        PLUM_TL,
++    );
++
++    // Domain navigation shares the same root, input owner and compositor.
++    let domain_font = (HEAD_FACE, geo.px(23.0), 500);
++    let mut dx = geo.x(280.0);
++    for (i, name) in v.domains.iter().enumerate() {
++        let width = geo.s(164.0);
++        if i == v.domain {
++            c.round_rect(
++                dx,
++                geo.y(20.0),
++                dx + width,
++                geo.y(62.0),
++                geo.s(9.0),
++                LILAC,
++                0.12,
++            );
++            c.rect(
++                dx + geo.s(16.0),
++                geo.y(61.0),
++                dx + width - geo.s(16.0),
++                geo.y(63.0),
++                LILAC,
++                1.0,
++                true,
++            );
++        }
++        c.text(
++            dx + geo.s(16.0),
++            geo.y(43.0),
++            name,
++            domain_font,
++            if i == v.domain { WHITE } else { DIM },
++        );
++        dx += geo.s(170.0);
++    }
++    let qf = (BODY_FACE, geo.px(20.0), 400);
++    let status = c.fitted(&v.status, qf, geo.s(450.0));
++    c.round_rect(
++        geo.x(1420.0),
++        geo.y(24.0),
++        geo.x(1890.0),
++        geo.y(62.0),
++        geo.s(9.0),
++        tokens::RAISED,
++        1.0,
++    );
++    c.disc(
++        geo.x(1440.0),
++        geo.y(43.0),
++        geo.s(4.0),
++        if v.status.contains("UNSAVED") {
++            tokens::WARNING
++        } else {
++            tokens::SUCCESS
++        },
++    );
++    c.text_right(
++        geo.x(1870.0),
++        geo.y(43.0),
++        &status,
++        qf,
++        if v.status.contains("UNSAVED") {
++            tokens::WARNING
++        } else {
++            tokens::MUTED
++        },
++    );
++    c.text_right(geo.x(1870.0), geo.y(95.0), &v.query, qf, DIM);
++    c.text_right(
++        geo.x(1870.0),
++        geo.y(132.0),
++        "F10 CLOSE",
++        (HEAD_FACE, geo.px(20.0), 600),
++        PINK,
++    );
++    c.text(
++        geo.x(34.0),
++        geo.y(140.0),
++        if v.pad { "LB / RB  Pages    A  Select    B  Back" } else { "HOME / END  Sections    Q / E  Pages    ENTER  Select    ESC  Back    Changes autosave" },
++        qf,
++        DIM,
++    );
++    // The title and the tabs.
++    c.text(
++        geo.x(34.0),
++        geo.y(95.0),
++        "RUNTIME  /  SETTINGS",
++        (BODY_FACE, geo.px(17.0), 600),
++        DIM,
++    );
++    c.gradient_text(
++        geo.x(33.0),
++        geo.y(45.0),
++        &v.title,
++        (TITLE_FACE, geo.px(37.0), 400),
++        WHITE,
++        tokens::ACCENT,
++    );
++    // As Darner's tab bar: a narrow strip over the list's width, each tab a light see-through
++    // block as wide as its name, slanted at both sides, the tab shown white with dark letters.
++    // What does not fit is hidden, faded out where it begins; the strip slides so the tab shown
++    // is in sight. The keys that turn the tabs at both ends.
++    let (ty0, ty1) = (geo.y(77.0), geo.y(112.0));
++    let tmid = (ty0 + ty1) / 2.0;
++    let (key_l, key_r) = if v.pad { ("LB", "RB") } else { ("Q", "E") };
++    let (room0, room1) = (geo.x(76.0), geo.x(985.0));
++    let (_pad_x, gap, slant, fade) = (geo.s(15.0), geo.s(6.0), geo.s(6.0), geo.s(56.0));
++    let widths: Vec<f32> = v
++        .tabs
++        .iter()
++        .map(|_| (room1 - room0) / v.tabs.len().max(1) as f32 - gap)
++        .collect();
++    let mut starts = Vec::with_capacity(widths.len());
++    let mut x = 0.0;
++    for wd in &widths {
++        starts.push(x);
++        x += wd + gap;
++    }
++    let row_len = x - gap;
++    let room = room1 - room0;
++    let shown_end =
++        starts[v.tab] + widths[v.tab] + if v.tab + 1 < widths.len() { fade } else { 0.0 };
++    let shift = (shown_end - room).max(0.0).min((row_len - room).max(0.0));
++    // The strip's ground before the tabs: what hidden parts and the fade go back to.
++    let (sx0, sx1) = (0u32, ((room1 + slant * 2.0 + geo.s(400.0)) as u32).min(w));
++    let (sy0, sy1) = (
++        (ty0.floor() as u32).saturating_sub(1),
++        (ty1.ceil() as u32 + 1).min(h),
++    );
++    let ground: Vec<[u8; 4]> = {
++        let bits = c.px();
++        (sy0..sy1)
++            .flat_map(|y| (sx0..sx1).map(move |x| (x, y)))
++            .map(|(x, y)| {
++                let i = ((y * w + x) * 4) as usize;
++                [bits[i], bits[i + 1], bits[i + 2], bits[i + 3]]
++            })
++            .collect()
++    };
++    for (i, name) in v.tabs.iter().enumerate() {
++        let x0 = room0 + starts[i] - shift;
++        let x1 = x0 + widths[i];
++        if x1 <= room0 - slant || x0 >= room1 + slant {
++            continue;
++        }
++        let active = i == v.tab;
++        c.round_rect(
++            x0,
++            ty0,
++            x1,
++            ty1,
++            geo.s(7.0),
++            if active {
++                tokens::ACCENT
++            } else {
++                tokens::RAISED
++            },
++            if active { 0.15 } else { 1.0 },
++        );
++        let shown_name = c.fitted(name, tab_font, (widths[i] - geo.s(18.0)).max(8.0));
++        let tw = c.width(&shown_name, tab_font);
++        c.text(
++            x0 + (widths[i] - tw) / 2.0,
++            tmid,
++            &shown_name,
++            tab_font,
++            if active { tokens::ACCENT } else { DIM },
++        );
++    }
++    // Past the ends: the ground again; just inside an end with more hidden past it, a fade to it.
++    let (hidden_l, hidden_r) = (shift > 0.5, row_len - shift > room + 0.5);
++    {
++        let out = c.px();
++        for y in sy0..sy1 {
++            for x in sx0..sx1 {
++                let fx = x as f32 + 0.5;
++                let back = if fx < room0 || fx > room1 {
++                    1.0
++                } else if hidden_r && fx > room1 - fade {
++                    (fx - (room1 - fade)) / fade
++                } else if hidden_l && fx < room0 + fade {
++                    ((room0 + fade) - fx) / fade
++                } else {
++                    0.0
++                };
++                if back > 0.0 {
++                    let g = ground[((y - sy0) * (sx1 - sx0) + (x - sx0)) as usize];
++                    let (i, k) = (((y * w + x) * 4) as usize, back.min(1.0));
++                    for b in 0..3 {
++                        out[i + b] =
++                            (f32::from(out[i + b]) * (1.0 - k) + f32::from(g[b]) * k).round() as u8;
++                    }
++                    // GDI's letters leave the alpha at 0: the ground's is kept.
++                    out[i + 3] = g[3].max(out[i + 3]);
++                }
++            }
++        }
++    }
++    let right_key = (room0 + row_len.min(room) + geo.s(35.0)).min(room1 + geo.s(35.0));
++    for (kname, kx) in [(key_l, geo.x(48.0)), (key_r, right_key)] {
++        let kf = (HEAD_FACE, geo.px(19.0), 700);
++        let kw = c.width(kname, kf);
++        let (bw, bh) = ((kw + geo.s(12.0)).max(geo.s(30.0)), geo.s(22.0));
++        c.rect(
++            kx - bw / 2.0,
++            tmid - bh / 2.0,
++            kx + bw / 2.0,
++            tmid + bh / 2.0,
++            WHITE,
++            1.0,
++            true,
++        );
++        c.text(kx - kw / 2.0, tmid, kname, kf, INK);
++    }
++
++    // The list: rows always 68 high (the list scrolls), a heading 68 high with 30 before it.
++    let (top, bottom) = (LIST_TOP, LIST_BOTTOM);
++    let (ys, content_end, scroll) = line_positions(v);
++    let (lx0, lx1): (f32, f32) = (33.0, 970.0);
++    let arrow_right = 925.0;
++    let yes_no = ("ON", "OFF");
++    let mut counter = (0, 0);
++    for (i, (l, &(y0, y1))) in v.lines.iter().zip(&ys).enumerate() {
++        if matches!(l, Line::Row { .. }) {
++            counter.1 += 1;
++            if i == v.picked {
++                counter.0 = counter.1;
++            }
++        }
++        let (y0, y1) = (y0 - scroll, y1 - scroll);
++        if y0 < top - 0.5 || y1 > bottom + 0.5 {
++            continue;
++        }
++        // A heading is not left at the foot without its first row.
++        if matches!(l, Line::Heading(_))
++            && ys
++                .get(i + 1)
++                .is_some_and(|&(_, next)| next - scroll > bottom + 0.5)
++        {
++            continue;
++        }
++        let mid = geo.y((y0 + y1) / 2.0);
++        match l {
++            Line::Heading(title) => {
++                let title = c.fitted(title, heading_font, geo.s(lx1 - lx0 - 24.0));
++                c.text(
++                    geo.x(lx0 + 16.0),
++                    geo.y(y0 + 29.0),
++                    &title,
++                    heading_font,
++                    DIM,
++                )
++            }
++            Line::Row {
++                label,
++                value,
++                values,
++                control,
++                dim,
++                pending,
++            } => {
++                let picked = i == v.picked;
++                let ink = if picked {
++                    WHITE
++                } else if *dim {
++                    DIM
++                } else {
++                    WHITE
++                };
++                if picked {
++                    c.round_rect(
++                        geo.x(lx0),
++                        geo.y(y0 + 2.0),
++                        geo.x(lx1),
++                        geo.y(y1 - 2.0),
++                        geo.s(9.0),
++                        tokens::ACCENT,
++                        0.12,
++                    );
++                    c.round_border(
++                        geo.x(lx0),
++                        geo.y(y0 + 2.0),
++                        geo.x(lx1),
++                        geo.y(y1 - 2.0),
++                        geo.s(9.0),
++                        tokens::ACCENT,
++                        0.34,
++                    );
++                } else {
++                    c.rect(
++                        geo.x(lx0),
++                        geo.y(y1) - line_t,
++                        geo.x(950.0),
++                        geo.y(y1),
++                        WHITE,
++                        0.06,
++                        false,
++                    );
++                }
++                if *pending {
++                    c.disc(geo.x(lx0 + 7.0), mid, geo.s(3.5), PINK);
++                }
++                let label = c.fitted(label, label_font, geo.s(430.0));
++                c.text(geo.x(lx0 + 16.0), mid, &label, label_font, ink);
++                let label_end = geo.x(lx0 + 16.0) + c.width(&label, label_font);
++                draw_control(
++                    &mut c,
++                    geo,
++                    *control,
++                    value,
++                    values,
++                    mid,
++                    arrow_right,
++                    picked,
++                    *dim,
++                    label_font,
++                    label_end,
++                    yes_no,
++                );
++            }
++        }
++    }
++    // Where the row picked is in the list, under it at the left: "17 / 24".
++    if counter.0 > 0 {
++        let (cf, cy) = ((BODY_FACE, geo.px(23.0), 400), geo.y(879.0));
++        let here = counter.0.to_string();
++        let rest = format!("  /  {}", counter.1);
++        c.text(geo.x(lx0), cy, &here, cf, WHITE);
++        let hw = c.width(&here, cf);
++        c.text(geo.x(lx0) + hw, cy, &rest, cf, DIM);
++    }
++    // More above or below: a thin light bar at the list's right, as long as the part shown.
++    let total = content_end - top;
++    if total > bottom - top + 0.5 {
++        let (bx0, bx1) = (geo.x(978.0), geo.x(985.0));
++        let shown = (bottom - top) / total;
++        let t0 = top + (bottom - top) * (scroll / total);
++        let t1 = (t0 + (bottom - top) * shown).min(bottom);
++        c.rect(bx0, geo.y(t0), bx1, geo.y(t1), WHITE, 0.3, true);
++    }
++
++    // The help on the right: the title level with the first heading, a pink line under it,
++    // then the text 39 a line.
++    let (hx0, hx1): (f32, f32) = (1182.0, 1869.0);
++    let mut hy = top;
++    let help_title = c.fitted(&v.help_title, heading_font, geo.s(hx1 - hx0));
++    c.text(
++        geo.x(hx0),
++        geo.y(hy + 35.0),
++        &help_title,
++        heading_font,
++        WHITE,
++    );
++    c.rect(
++        geo.x(hx0),
++        geo.y(hy + 63.0),
++        geo.x(hx1),
++        geo.y(hy + 63.0) + line_t,
++        PINK,
++        0.9,
++        true,
++    );
++    hy += 109.0;
++    let step = 39.0 * v.text;
++    let mut detail = Vec::new();
++    for line in c.wrap(&v.help_text, help_font, geo.s(hx1 - hx0)) {
++        detail.push((line, help_font, WHITE, false));
++    }
++    // Keep persistence/application/provider evidence before the long choices list.
++    for note in &v.notes {
++        let (warn, plain) = note.split_once('\t').unwrap_or((note.as_str(), ""));
++        for (part, ink, font) in [
++            (warn, PINK, (BODY_FACE, geo.px(23.0), 400)),
++            (plain, WHITE, help_font),
++        ] {
++            for line in c.wrap(part, font, geo.s(hx1 - hx0)) {
++                detail.push((line, font, ink, false));
++            }
++        }
++    }
++    let mut choosing_line = None;
++    if v.options.len() > 1 {
++        detail.push((v.words.options.clone(), help_strong, WHITE, false));
++        for (n, (o, current)) in v.options.iter().enumerate() {
++            if v.choosing == Some(n) {
++                choosing_line = Some(detail.len());
++            }
++            let font = if *current { help_strong } else { help_font };
++            for line in c.wrap(o, font, geo.s(hx1 - hx0 - 26.0)) {
++                detail.push((
++                    line,
++                    font,
++                    if *current { IVORY } else { WHITE },
++                    v.choosing == Some(n),
++                ));
++            }
++        }
++    }
++    let detail_bottom = if v.graph.is_empty() { 940.0 } else { 795.0 };
++    let visible = (((detail_bottom - hy) / step).floor() as usize).max(1);
++    let offset = choosing_line
++        .map_or(v.detail, |line| line.saturating_sub(visible - 1))
++        .min(detail.len().saturating_sub(visible));
++    for (line, font, ink, chosen) in detail.iter().skip(offset).take(visible) {
++        if *chosen {
++            c.rect(
++                geo.x(hx0),
++                geo.y(hy - 19.0),
++                geo.x(hx1),
++                geo.y(hy + 19.0),
++                WHITE,
++                0.25,
++                true,
++            );
++        }
++        c.text(geo.x(hx0 + 10.0), geo.y(hy), line, *font, *ink);
++        hy += step;
++    }
++    if detail.len() > visible {
++        let text = format!(
++            "Details {}–{} / {} · Ctrl+Up/Down or right stick",
++            offset + 1,
++            (offset + visible).min(detail.len()),
++            detail.len()
++        );
++        let text = c.fitted(&text, qf, geo.s(hx1 - hx0));
++        c.text(geo.x(hx0), geo.y(966.0), &text, qf, DIM);
++    }
++
++    // The foot: what the menu says, and the buttons.
++    let foot_mid = geo.y(1036.0);
++    let foot_px = geo.px(22.0);
++    let right = geo.x(1250.0);
++    for (x0, x1, label, color) in [
++        (1290.0, 1510.0, "AUTOSAVE", tokens::ACCENT),
++        (1530.0, 1740.0, "SAVED PER CHANGE", tokens::RAISED),
++        (1760.0, 1890.0, "CLOSE", tokens::RAISED),
++    ] {
++        c.round_rect(
++            geo.x(x0),
++            geo.y(1000.0),
++            geo.x(x1),
++            geo.y(1060.0),
++            geo.s(9.0),
++            color,
++            1.0,
++        );
++        c.text(
++            geo.x(x0 + 16.0),
++            foot_mid,
++            label,
++            (HEAD_FACE, geo.px(21.0), 600),
++            if x0 == 1290.0 { INK } else { WHITE },
++        );
++    }
++    if let Some(note) = &v.foot_note {
++        let f = (BODY_FACE, geo.px(24.0), 400);
++        let beside = right - geo.x(33.0);
++        let (mid, room) = if c.width(note, f) <= beside {
++            (foot_mid, beside)
++        } else {
++            (geo.y(990.0), geo.s(1851.0))
++        };
++        let note = c.fitted(note, f, room);
++        c.text(geo.x(33.0), mid, &note, f, PINK);
++    }
++
++    if !v.graph.is_empty() {
++        let peak = v.graph.iter().copied().fold(33.3f32, f32::max);
++        let step = geo.s(680.0) / v.graph.len() as f32;
++        for (i, ms) in v.graph.iter().enumerate() {
++            let x = geo.x(1182.0) + i as f32 * step;
++            let bottom = geo.y(928.0);
++            c.rect(
++                x,
++                bottom - geo.s(90.0) * ms / peak,
++                x + (step - 1.0).max(1.0),
++                bottom,
++                PINK,
++                0.75,
++                true,
++            );
++        }
++    }
++    if let Some(choice) = v.choosing {
++        let x0 = geo.x(1182.0);
++        let x1 = geo.x(1870.0);
++        c.round_rect(
++            x0,
++            geo.y(300.0),
++            x1,
++            geo.y(916.0),
++            geo.s(10.0),
++            tokens::RAISED,
++            1.0,
++        );
++        c.text(
++            x0 + geo.s(16.0),
++            geo.y(322.0),
++            "SELECT A VALUE  /  ENTER TO STAGE",
++            (HEAD_FACE, geo.px(20.0), 600),
++            tokens::ACCENT,
++        );
++        let visible = 11usize;
++        let offset = choice.saturating_sub(visible - 1);
++        for (n, (label, current)) in v.options.iter().enumerate().skip(offset).take(visible) {
++            let y0 = 330.0 + (n - offset) as f32 * 48.0;
++            if n == choice {
++                c.round_rect(
++                    x0 + geo.s(6.0),
++                    geo.y(y0),
++                    x1 - geo.s(6.0),
++                    geo.y(y0 + 46.0),
++                    geo.s(6.0),
++                    tokens::ACCENT,
++                    0.16,
++                );
++            }
++            let text = c.fitted(label, label_font, geo.s(560.0));
++            c.text(
++                x0 + geo.s(18.0),
++                geo.y(y0 + 27.0),
++                &text,
++                label_font,
++                if n == choice { tokens::ACCENT } else { WHITE },
++            );
++            if *current {
++                c.text_right(
++                    x1 - geo.s(18.0),
++                    geo.y(y0 + 27.0),
++                    "DRAFT",
++                    (BODY_FACE, geo.px(16.0), 600),
++                    tokens::SECONDARY,
++                );
++            }
++        }
++    }
++    if let Some((title, detail)) = &v.modal {
++        c.rect(0.0, 0.0, w as f32, h as f32, INK, 0.90, true);
++        c.rect(
++            geo.x(360.0),
++            geo.y(360.0),
++            geo.x(1560.0),
++            geo.y(720.0),
++            PLUM_TL,
++            1.0,
++            true,
++        );
++        let title_font = (HEAD_FACE, geo.px(46.0), 600);
++        c.text(geo.x(410.0), geo.y(425.0), title, title_font, WHITE);
++        let mut y = 510.0;
++        for line in c.wrap(detail, help_font, geo.s(1090.0)) {
++            c.text(geo.x(410.0), geo.y(y), &line, help_font, WHITE);
++            y += 42.0;
++        }
++    }
++    // Reset the tab? Over all of it.
++    if v.ask_reset {
++        c.rect(0.0, 0.0, w as f32, h as f32, INK, 0.94, true);
++        let big = (HEAD_FACE, geo.px(80.0), 400);
++        let mut yy = 448.0;
++        for l in c.wrap(&v.words.reset_title, big, geo.s(900.0)) {
++            c.text(geo.x(480.0), geo.y(yy), &l, big, WHITE);
++            yy += 86.0;
++        }
++        let ly = yy - 86.0 + 53.0;
++        c.gradient(
++            geo.x(480.0),
++            geo.y(ly),
++            geo.x(1130.0),
++            geo.y(ly) + geo.s(2.0).max(1.0),
++            PINK,
++            mix_rgb(PINK, PLUM_TL, 0.8),
++        );
++        let mut ty = ly + 45.0;
++        for l in c.wrap(&v.words.reset_text, help_font, geo.s(620.0)) {
++            c.text(geo.x(480.0), geo.y(ty), &l, help_font, WHITE);
++            ty += 39.0;
++        }
++        let mut right = geo.x(1884.0);
++        right = foot_button(
++            &mut c,
++            geo,
++            right,
++            foot_mid,
++            &v.words.no,
++            'B',
++            v.pad,
++            foot_px,
++        );
++        right -= geo.s(36.0);
++        foot_button(
++            &mut c,
++            geo,
++            right,
++            foot_mid,
++            &v.words.yes,
++            'A',
++            v.pad,
++            foot_px,
++        );
++    }
++    Some((w, h, c.finish()))
++}
+diff --git a/crates/larp-hle/src/settings/argenlarp/settings_surface.rs b/crates/larp-hle/src/settings/argenlarp/settings_surface.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-hle/src/settings/argenlarp/settings_surface.rs
+@@ -0,0 +1,651 @@
++//! Product F10 canvas. Geometry is shared with layout.rs and the cached compositor.
++use super::*;
++
++pub(super) fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
++    if w < 64 || h < 36 {
++        return None;
++    }
++    let mut c = Canvas::new(w, h, v.chinese)?;
++    let k = (w as f32 / 1920.0).min(h as f32 / 1080.0);
++    let g = Geo {
++        k,
++        ox: (w as f32 - 1920.0 * k) / 2.0,
++        oy: (h as f32 - 1080.0 * k) / 2.0,
++        text: v.text,
++    };
++    let body = (BODY_FACE, g.px(21.0), 400);
++    let small = (BODY_FACE, g.px(17.0), 400);
++    let strong = (HEAD_FACE, g.px(23.0), 600);
++    let micro = (HEAD_FACE, g.px(15.0), 600);
++    // The scene stays visible around a deliberately framed settings workspace.
++    c.rect(0.0, 0.0, w as f32, h as f32, tokens::BACKGROUND, 0.68, true);
++    c.round_rect(
++        g.x(120.0),
++        g.y(60.0),
++        g.x(1800.0),
++        g.y(1016.0),
++        g.s(22.0),
++        tokens::BACKGROUND,
++        0.98,
++    );
++    c.round_border(
++        g.x(120.0),
++        g.y(60.0),
++        g.x(1800.0),
++        g.y(1016.0),
++        g.s(22.0),
++        tokens::BORDER,
++        1.0,
++    );
++    c.gradient(
++        g.x(152.0),
++        g.y(62.0),
++        g.x(520.0),
++        g.y(65.0),
++        tokens::ACCENT,
++        tokens::BACKGROUND,
++    );
++    c.icon(0, g.x(154.0), g.y(97.0), g.s(32.0), tokens::ACCENT);
++    c.text(
++        g.x(201.0),
++        g.y(114.0),
++        "ARGENLARP",
++        (HEAD_FACE, g.px(35.0), 600),
++        tokens::TEXT,
++    );
++    c.text(
++        g.x(202.0),
++        g.y(144.0),
++        "RUNTIME CENTER",
++        micro,
++        tokens::MUTED,
++    );
++    c.text(
++        g.x(474.0),
++        g.y(106.0),
++        "MAKE IT YOURS",
++        micro,
++        tokens::SECONDARY,
++    );
++    let title = v.domains.get(v.domain).map_or("Settings", String::as_str);
++    c.text(
++        g.x(472.0),
++        g.y(150.0),
++        title,
++        (HEAD_FACE, g.px(38.0), 600),
++        tokens::TEXT,
++    );
++    let dirty = v.status.contains("UNSAVED");
++    c.round_rect(
++        g.x(1420.0),
++        g.y(90.0),
++        g.x(1764.0),
++        g.y(139.0),
++        g.s(11.0),
++        tokens::SURFACE,
++        1.0,
++    );
++    c.disc(
++        g.x(1442.0),
++        g.y(114.0),
++        g.s(4.0),
++        if dirty {
++            tokens::WARNING
++        } else {
++            tokens::SECONDARY
++        },
++    );
++    c.text(
++        g.x(1458.0),
++        g.y(116.0),
++        &v.status,
++        small,
++        if dirty {
++            tokens::WARNING
++        } else {
++            tokens::MUTED
++        },
++    );
++    c.text_right(
++        g.x(1760.0),
++        g.y(165.0),
++        "F10 / ESC   CLOSE",
++        micro,
++        tokens::MUTED,
++    );
++    c.rect(
++        g.x(152.0),
++        g.y(185.0),
++        g.x(1768.0),
++        g.y(186.0),
++        tokens::BORDER,
++        1.0,
++        true,
++    );
++
++    // Persistent side navigation, with one independent page strip above the cards.
++    c.text(g.x(160.0), g.y(222.0), "WORKSPACE", micro, tokens::FAINT);
++    for (i, name) in v.domains.iter().enumerate() {
++        let y = 254.0 + i as f32 * 68.0;
++        let active = i == v.domain;
++        if active {
++            c.round_rect(
++                g.x(148.0),
++                g.y(y),
++                g.x(436.0),
++                g.y(y + 56.0),
++                g.s(11.0),
++                tokens::RAISED,
++                1.0,
++            );
++            c.round_border(
++                g.x(148.0),
++                g.y(y),
++                g.x(436.0),
++                g.y(y + 56.0),
++                g.s(11.0),
++                tokens::SECONDARY,
++                0.38,
++            );
++        }
++        c.icon(
++            i,
++            g.x(166.0),
++            g.y(y + 18.0),
++            g.s(22.0),
++            if active {
++                tokens::ACCENT
++            } else {
++                tokens::MUTED
++            },
++        );
++        c.text(
++            g.x(205.0),
++            g.y(y + 29.0),
++            name,
++            body,
++            if active { tokens::TEXT } else { tokens::MUTED },
++        );
++        if active {
++            c.chevron(g.x(416.0), g.y(y + 28.0), g.s(12.0), true, tokens::ACCENT);
++        }
++    }
++    c.round_rect(
++        g.x(148.0),
++        g.y(756.0),
++        g.x(436.0),
++        g.y(866.0),
++        g.s(12.0),
++        tokens::WELL,
++        1.0,
++    );
++    c.icon(6, g.x(166.0), g.y(776.0), g.s(20.0), tokens::SECONDARY);
++    c.text(g.x(201.0), g.y(789.0), "YOUR SESSION", micro, tokens::TEXT);
++    c.text(
++        g.x(166.0),
++        g.y(821.0),
++        "F9  Live diagnostics",
++        small,
++        tokens::MUTED,
++    );
++    c.text(
++        g.x(166.0),
++        g.y(846.0),
++        "Home / End  Sections",
++        small,
++        tokens::FAINT,
++    );
++    c.round_rect(
++        g.x(148.0),
++        g.y(886.0),
++        g.x(436.0),
++        g.y(930.0),
++        g.s(10.0),
++        tokens::SURFACE,
++        1.0,
++    );
++    let query = c.fitted(&v.query, small, g.s(246.0));
++    c.text(g.x(166.0), g.y(910.0), &query, small, tokens::MUTED);
++    let n = v.tabs.len().max(1);
++    let tw = 1296.0 / n as f32;
++    for (i, name) in v.tabs.iter().enumerate() {
++        let x = 472.0 + i as f32 * tw;
++        if i == v.tab {
++            c.round_rect(
++                g.x(x),
++                g.y(202.0),
++                g.x(x + tw - 6.0),
++                g.y(244.0),
++                g.s(9.0),
++                tokens::RAISED,
++                1.0,
++            );
++        }
++        let label = c.fitted(name, small, g.s(tw - 24.0));
++        c.text(
++            g.x(x + 12.0),
++            g.y(225.0),
++            &label,
++            small,
++            if i == v.tab {
++                tokens::ACCENT
++            } else {
++                tokens::MUTED
++            },
++        );
++    }
++    c.round_rect(
++        g.x(472.0),
++        g.y(258.0),
++        g.x(1328.0),
++        g.y(880.0),
++        g.s(14.0),
++        tokens::WELL,
++        1.0,
++    );
++    c.round_rect(
++        g.x(1350.0),
++        g.y(258.0),
++        g.x(1768.0),
++        g.y(930.0),
++        g.s(14.0),
++        tokens::SURFACE,
++        1.0,
++    );
++
++    let (positions, end, scroll) = line_positions(v);
++    let mut count = 0;
++    for (i, line) in v.lines.iter().enumerate() {
++        let (a, b) = positions[i];
++        let (a, b) = (a - scroll, b - scroll);
++        if a < LIST_TOP - 0.5 || b > LIST_BOTTOM + 0.5 {
++            continue;
++        }
++        match line {
++            Line::Heading(label) => {
++                c.text(g.x(496.0), g.y((a + b) * 0.5), label, micro, tokens::MUTED);
++            }
++            Line::Row {
++                label,
++                value,
++                values: _,
++                control,
++                dim,
++                pending,
++            } => {
++                count += 1;
++                let picked = i == v.picked;
++                c.round_rect(
++                    g.x(482.0),
++                    g.y(a + 4.0),
++                    g.x(1318.0),
++                    g.y(b - 4.0),
++                    g.s(10.0),
++                    if picked {
++                        tokens::RAISED
++                    } else {
++                        tokens::SURFACE
++                    },
++                    1.0,
++                );
++                if picked {
++                    c.round_border(
++                        g.x(482.0),
++                        g.y(a + 4.0),
++                        g.x(1318.0),
++                        g.y(b - 4.0),
++                        g.s(10.0),
++                        tokens::SECONDARY,
++                        0.5,
++                    );
++                }
++                if *pending {
++                    c.disc(g.x(500.0), g.y(a + 28.0), g.s(3.0), tokens::WARNING);
++                }
++                let label = c.fitted(label, body, g.s(450.0));
++                c.text(
++                    g.x(514.0),
++                    g.y(a + 28.0),
++                    &label,
++                    body,
++                    if *dim { tokens::MUTED } else { tokens::TEXT },
++                );
++                c.text(
++                    g.x(514.0),
++                    g.y(a + 54.0),
++                    if *pending {
++                        "Pending change · Apply to save"
++                    } else if *dim {
++                        "Managed by your launch configuration"
++                    } else if matches!(control, Control::Action) {
++                        "Select to continue"
++                    } else {
++                        "Saved setting"
++                    },
++                    small,
++                    if *pending {
++                        tokens::WARNING
++                    } else {
++                        tokens::FAINT
++                    },
++                );
++                let ink = if *dim {
++                    tokens::MUTED
++                } else {
++                    tokens::SECONDARY
++                };
++                match control {
++                    Control::Switch(on) => {
++                        let track = if *on { tokens::ACCENT } else { tokens::BORDER };
++                        c.capsule(g.x(1210.0), g.y(a + 20.0), g.s(72.0), g.s(34.0), track);
++                        c.disc(
++                            g.x(if *on { 1265.0 } else { 1227.0 }),
++                            g.y(a + 37.0),
++                            g.s(12.0),
++                            if *on { tokens::INK } else { tokens::TEXT },
++                        );
++                        c.text_right(
++                            g.x(1192.0),
++                            g.y(a + 38.0),
++                            if *on { "ON" } else { "OFF" },
++                            small,
++                            ink,
++                        );
++                    }
++                    Control::Slider { position, steps } => {
++                        let p = *position as f32 / steps.saturating_sub(1).max(1) as f32;
++                        c.text_right(g.x(1280.0), g.y(a + 24.0), value, small, ink);
++                        c.capsule(
++                            g.x(1000.0),
++                            g.y(a + 47.0),
++                            g.s(280.0),
++                            g.s(4.0),
++                            tokens::BORDER,
++                        );
++                        if p > 0.0 {
++                            c.rect(
++                                g.x(1000.0),
++                                g.y(a + 47.0),
++                                g.x(1000.0 + 280.0 * p),
++                                g.y(a + 51.0),
++                                tokens::SECONDARY,
++                                1.0,
++                                true,
++                            );
++                        }
++                        c.disc(
++                            g.x(1000.0 + 280.0 * p),
++                            g.y(a + 49.0),
++                            g.s(7.0),
++                            tokens::TEXT,
++                        );
++                    }
++                    Control::Choice => {
++                        c.round_rect(
++                            g.x(1000.0),
++                            g.y(a + 15.0),
++                            g.x(1290.0),
++                            g.y(a + 59.0),
++                            g.s(8.0),
++                            tokens::WELL,
++                            1.0,
++                        );
++                        let label = c.fitted(value, small, g.s(236.0));
++                        c.text(g.x(1016.0), g.y(a + 38.0), &label, small, ink);
++                        c.line(
++                            (g.x(1264.0), g.y(a + 34.0)),
++                            (g.x(1270.0), g.y(a + 40.0)),
++                            g.s(1.5),
++                            ink,
++                        );
++                        c.line(
++                            (g.x(1270.0), g.y(a + 40.0)),
++                            (g.x(1276.0), g.y(a + 34.0)),
++                            g.s(1.5),
++                            ink,
++                        );
++                    }
++                    Control::ReadOnly => {
++                        let label = c.fitted(value, small, g.s(320.0));
++                        c.text_right(g.x(1290.0), g.y(a + 38.0), &label, small, ink);
++                    }
++                    Control::Action => {
++                        c.icon(6, g.x(1258.0), g.y(a + 25.0), g.s(20.0), tokens::SECONDARY);
++                    }
++                }
++            }
++        }
++    }
++    if v.lines.is_empty() {
++        c.icon(6, g.x(854.0), g.y(464.0), g.s(42.0), tokens::SECONDARY);
++        c.text(
++            g.x(738.0),
++            g.y(542.0),
++            "Everything is ready",
++            strong,
++            tokens::TEXT,
++        );
++    }
++    if end - LIST_TOP > LIST_BOTTOM - LIST_TOP {
++        let full = end - LIST_TOP;
++        let track = LIST_BOTTOM - LIST_TOP;
++        let y = LIST_TOP + scroll / full * track;
++        c.capsule(
++            g.x(1320.0),
++            g.y(y),
++            g.s(3.0),
++            g.s(track * track / full),
++            tokens::MUTED,
++        );
++    }
++    c.text(
++        g.x(486.0),
++        g.y(910.0),
++        &format!(
++            "{} settings   ·   ↑ / ↓ Move   ·   ← / → Adjust   ·   Q / E Pages",
++            v.lines
++                .iter()
++                .filter(|l| matches!(l, Line::Row { .. }))
++                .count()
++        ),
++        small,
++        tokens::MUTED,
++    );
++    let _ = count;
++
++    // Context is a compact inspector, with saved/running evidence kept beside the edit.
++    c.text(
++        g.x(1376.0),
++        g.y(287.0),
++        "SETTING DETAILS",
++        micro,
++        tokens::SECONDARY,
++    );
++    let title = c.fitted(&v.help_title, strong, g.s(362.0));
++    c.text(g.x(1376.0), g.y(325.0), &title, strong, tokens::TEXT);
++    let mut lines = Vec::new();
++    for text in c.wrap(&v.help_text, body, g.s(360.0)) {
++        lines.push((text, tokens::TEXT));
++    }
++    lines.push((String::new(), tokens::MUTED));
++    for note in &v.notes {
++        for line in c.wrap(note, small, g.s(360.0)) {
++            lines.push((
++                line,
++                if note.contains("Fixed") || note.contains("Experimental") {
++                    tokens::WARNING
++                } else {
++                    tokens::MUTED
++                },
++            ));
++        }
++    }
++    let visible = 16;
++    let offset = v.detail.min(lines.len().saturating_sub(visible));
++    for (i, (line, color)) in lines.iter().skip(offset).take(visible).enumerate() {
++        c.text(
++            g.x(1376.0),
++            g.y(372.0 + i as f32 * 30.0),
++            line,
++            body,
++            *color,
++        );
++    }
++    if lines.len() > visible {
++        c.text(
++            g.x(1376.0),
++            g.y(900.0),
++            "Ctrl + ↑ / ↓  More details",
++            small,
++            tokens::MUTED,
++        );
++    }
++    if let Some(choice) = v.choosing {
++        c.round_rect(
++            g.x(1362.0),
++            g.y(354.0),
++            g.x(1756.0),
++            g.y(864.0),
++            g.s(12.0),
++            tokens::RAISED,
++            1.0,
++        );
++        c.round_border(
++            g.x(1362.0),
++            g.y(354.0),
++            g.x(1756.0),
++            g.y(864.0),
++            g.s(12.0),
++            tokens::SECONDARY,
++            0.6,
++        );
++        c.text(
++            g.x(1380.0),
++            g.y(382.0),
++            "SELECT A VALUE",
++            micro,
++            tokens::SECONDARY,
++        );
++        c.text_right(g.x(1734.0), g.y(382.0), "ESC  BACK", micro, tokens::MUTED);
++        let offset = choice.saturating_sub(10);
++        for (n, (label, current)) in v.options.iter().enumerate().skip(offset).take(11) {
++            let y = 402.0 + (n - offset) as f32 * 40.0;
++            if n == choice {
++                c.round_rect(
++                    g.x(1370.0),
++                    g.y(y),
++                    g.x(1748.0),
++                    g.y(y + 38.0),
++                    g.s(7.0),
++                    tokens::SECONDARY,
++                    0.18,
++                );
++            }
++            let text = c.fitted(label, body, g.s(310.0));
++            c.text(
++                g.x(1388.0),
++                g.y(y + 21.0),
++                &text,
++                body,
++                if n == choice {
++                    tokens::TEXT
++                } else {
++                    tokens::MUTED
++                },
++            );
++            if *current {
++                c.icon(6, g.x(1716.0), g.y(y + 12.0), g.s(16.0), tokens::ACCENT);
++            }
++        }
++    }
++    c.rect(
++        g.x(152.0),
++        g.y(948.0),
++        g.x(1768.0),
++        g.y(949.0),
++        tokens::BORDER,
++        1.0,
++        true,
++    );
++    let note = v
++        .foot_note
++        .as_deref()
++        .unwrap_or("Changes stay in your draft until you apply them.");
++    let note = c.fitted(note, small, g.s(780.0));
++    c.text(
++        g.x(154.0),
++        g.y(979.0),
++        &note,
++        small,
++        if dirty {
++            tokens::WARNING
++        } else {
++            tokens::MUTED
++        },
++    );
++    for (x, width, label, primary) in [
++        (1110.0, 190.0, "Cancel  /  F6", false),
++        (1320.0, 260.0, "Apply changes  /  F5", true),
++        (1600.0, 168.0, "Close  /  Esc", false),
++    ] {
++        c.round_rect(
++            g.x(x),
++            g.y(962.0),
++            g.x(x + width),
++            g.y(1002.0),
++            g.s(9.0),
++            if primary {
++                tokens::ACCENT
++            } else {
++                tokens::RAISED
++            },
++            1.0,
++        );
++        let font = (HEAD_FACE, g.px(19.0), 600);
++        let tw = c.width(label, font);
++        c.text(
++            g.x(x + width * 0.5) - tw * 0.5,
++            g.y(984.0),
++            label,
++            font,
++            if primary { tokens::INK } else { tokens::TEXT },
++        );
++    }
++    if let Some((title, text)) = &v.modal {
++        c.rect(0.0, 0.0, w as f32, h as f32, tokens::BACKGROUND, 0.85, true);
++        c.round_rect(
++            g.x(520.0),
++            g.y(358.0),
++            g.x(1400.0),
++            g.y(700.0),
++            g.s(20.0),
++            tokens::SURFACE,
++            1.0,
++        );
++        c.icon(7, g.x(558.0), g.y(397.0), g.s(30.0), tokens::WARNING);
++        c.text(
++            g.x(608.0),
++            g.y(417.0),
++            title,
++            (HEAD_FACE, g.px(34.0), 600),
++            tokens::TEXT,
++        );
++        for (i, line) in c.wrap(text, body, g.s(790.0)).iter().enumerate() {
++            c.text(
++                g.x(558.0),
++                g.y(490.0 + i as f32 * 36.0),
++                line,
++                body,
++                tokens::MUTED,
++            );
++        }
++        c.text(
++            g.x(558.0),
++            g.y(651.0),
++            "ENTER  Discard and close       ESC  Keep editing",
++            body,
++            tokens::WARNING,
++        );
++    }
++    Some((w, h, c.finish()))
++}
+diff --git a/crates/larp-hle/src/settings/argenlarp/compositor.rs b/crates/larp-hle/src/settings/argenlarp/compositor.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-hle/src/settings/argenlarp/compositor.rs
+@@ -0,0 +1,490 @@
++//! Cached native animation layers. Glyphs are rasterized on content changes only.
++//! All per-tick work reuses owned pixels; no timers, GPU resources, or input ownership.
++use super::{
++    appearance::{Control, Line, View, visible_rows},
++    motion::Value,
++    tokens as t,
++};
++
++#[derive(Clone)]
++struct Widget {
++    label: String,
++    y: f32,
++    slider: bool,
++    value: Value,
++}
++pub struct Compositor {
++    w: u32,
++    h: u32,
++    final_pixels: Vec<[u8; 4]>,
++    previous: Vec<[u8; 4]>,
++    output: Vec<[u8; 4]>,
++    section: Value,
++    rail: Value,
++    hover: Value,
++    press: Value,
++    changed: Value,
++    widgets: Vec<Widget>,
++    domain: usize,
++    tab: usize,
++    popup: bool,
++    popup_before: bool,
++    section_move: bool,
++    pointer: Option<(f32, f32)>,
++    down: bool,
++    hover_box: Option<[f32; 4]>,
++}
++impl Compositor {
++    pub fn new(w: u32, h: u32) -> Self {
++        Self {
++            w,
++            h,
++            final_pixels: Vec::new(),
++            previous: Vec::new(),
++            output: Vec::new(),
++            section: Value::new(1.0),
++            rail: Value::new(266.0),
++            hover: Value::new(0.0),
++            press: Value::new(0.0),
++            changed: Value::new(1.0),
++            widgets: Vec::new(),
++            domain: usize::MAX,
++            tab: usize::MAX,
++            popup: false,
++            popup_before: false,
++            section_move: false,
++            pointer: None,
++            down: false,
++            hover_box: None,
++        }
++    }
++    pub fn set(&mut self, pixels: Vec<[u8; 4]>, v: &View, reduced: bool) {
++        let first = self.final_pixels.is_empty();
++        self.previous.resize(pixels.len(), [0; 4]);
++        if !first {
++            self.previous.copy_from_slice(&self.output);
++        } else {
++            self.previous.copy_from_slice(&pixels);
++        }
++        self.final_pixels = pixels;
++        self.output.resize(self.final_pixels.len(), [0; 4]);
++        self.output.copy_from_slice(&self.final_pixels);
++        self.section_move = !first && (self.domain != v.domain || self.tab != v.tab);
++        self.domain = v.domain;
++        self.tab = v.tab;
++        self.popup_before = self.popup;
++        self.popup = v.choosing.is_some();
++        self.section = Value::new(if first { 1.0 } else { 0.0 });
++        self.section.target(
++            1.0,
++            if self.section_move {
++                t::SECTION_MS
++            } else if self.popup != self.popup_before {
++                t::DROPDOWN_MS
++            } else {
++                t::CONTROL_MS
++            },
++            reduced,
++        );
++        let rows = visible_rows(v);
++        let rail = rows.get(v.picked).map_or(266.0, |p| p.0 + 4.0);
++        if first {
++            self.rail = Value::new(rail);
++        } else {
++            self.rail.target(rail, t::CONTROL_MS, reduced);
++        }
++        let old = std::mem::take(&mut self.widgets);
++        for (i, line) in v.lines.iter().enumerate() {
++            let Line::Row { label, control, .. } = line else {
++                continue;
++            };
++            let (slider, target) = match control {
++                Control::Switch(on) => (false, if *on { 1.0 } else { 0.0 }),
++                Control::Slider { position, steps } => (
++                    true,
++                    *position as f32 / steps.saturating_sub(1).max(1) as f32,
++                ),
++                _ => continue,
++            };
++            let (a, b) = rows[i];
++            if a < 266.0 || b > 866.0 {
++                continue;
++            }
++            let mut value = old
++                .iter()
++                .find(|w| w.label == *label)
++                .map_or(Value::new(target), |w| w.value);
++            value.target(target, t::CONTROL_MS, reduced);
++            self.widgets.push(Widget {
++                label: label.clone(),
++                y: a,
++                slider,
++                value,
++            });
++        }
++        self.changed = Value::new(0.0);
++        self.changed.target(1.0, t::SECTION_MS, reduced);
++    }
++    pub fn pointer(&mut self, p: Option<(f32, f32)>, down: bool, v: &View, reduced: bool) {
++        self.pointer = p;
++        self.down = down;
++        let hit = p.and_then(|(x, y)| {
++            if (962.0..1002.0).contains(&y) {
++                for (a, b) in [(1110.0, 1300.0), (1320.0, 1580.0), (1600.0, 1768.0)] {
++                    if (a..b).contains(&x) {
++                        return Some([a, 962.0, b - a, 40.0]);
++                    }
++                }
++            }
++            if (148.0..436.0).contains(&x) && (254.0..662.0).contains(&y) {
++                let n = ((y - 254.0) / 68.0).floor();
++                return Some([148.0, 254.0 + n * 68.0, 288.0, 56.0]);
++            }
++            if (472.0..1768.0).contains(&x) && (202.0..244.0).contains(&y) {
++                let w = 1296.0 / v.tabs.len().max(1) as f32;
++                return Some([472.0 + ((x - 472.0) / w).floor() * w, 202.0, w - 6.0, 42.0]);
++            }
++            if (482.0..1318.0).contains(&x) {
++                for (a, b) in visible_rows(v) {
++                    if a >= 266.0 && b <= 866.0 && (a + 4.0..b - 4.0).contains(&y) {
++                        return Some([482.0, a + 4.0, 836.0, b - a - 8.0]);
++                    }
++                }
++            }
++            None
++        });
++        if hit != self.hover_box {
++            self.hover = Value::new(0.0);
++            self.hover_box = hit;
++        }
++        self.hover.target(
++            if hit.is_some() { 1.0 } else { 0.0 },
++            t::CONTROL_MS,
++            reduced,
++        );
++        self.press.target(
++            if down && hit.is_some() { 1.0 } else { 0.0 },
++            100.0,
++            reduced,
++        );
++    }
++    pub fn moving(&self) -> bool {
++        self.section.moving()
++            || self.rail.moving()
++            || self.hover.moving()
++            || self.press.moving()
++            || self.changed.moving()
++            || self.widgets.iter().any(|w| w.value.moving())
++    }
++    fn geo(&self) -> (f32, f32, f32) {
++        let k = (self.w as f32 / 1920.0).min(self.h as f32 / 1080.0);
++        (
++            k,
++            (self.w as f32 - 1920.0 * k) * 0.5,
++            (self.h as f32 - 1080.0 * k) * 0.5,
++        )
++    }
++    pub fn advance(&mut self, dt: f32, reduced: bool) -> &[[u8; 4]] {
++        if self.final_pixels.is_empty() {
++            return &self.output;
++        }
++        if reduced {
++            self.section.settle();
++            self.rail.settle();
++            self.hover.settle();
++            self.press.settle();
++            self.changed.settle();
++            for widget in &mut self.widgets {
++                widget.value.settle();
++            }
++        }
++        self.section.advance(dt);
++        self.rail.advance(dt);
++        self.hover.advance(dt);
++        self.press.advance(dt);
++        self.changed.advance(dt);
++        self.output.copy_from_slice(&self.final_pixels);
++        let p = self.section.get();
++        let (k, ox, oy) = self.geo();
++        let w = self.w as usize;
++        let h = self.h as usize;
++        if p < 1.0 {
++            let shift = if self.section_move && !reduced {
++                ((1.0 - p) * 8.0 * k).round() as i32
++            } else {
++                0
++            };
++            let (x0, x1) = (
++                (ox + 472.0 * k).round() as usize,
++                (ox + 1768.0 * k).round() as usize,
++            );
++            let (y0, y1) = (
++                (oy + 258.0 * k).round() as usize,
++                (oy + 930.0 * k).round() as usize,
++            );
++            for y in y0..y1.min(h) {
++                for x in x0..x1.min(w) {
++                    let i = y * w + x;
++                    let source = (y as i32 - shift).clamp(y0 as i32, y1.saturating_sub(1) as i32)
++                        as usize
++                        * w
++                        + x;
++                    let q = p;
++                    for ch in 0..4 {
++                        self.output[i][ch] = (self.previous[i][ch] as f32 * (1.0 - q)
++                            + self.final_pixels[source][ch] as f32 * q)
++                            .round() as u8;
++                    }
++                }
++            }
++            // The saved / pending status also fades between its real snapshots.
++            let x0 = (ox + 1420.0 * k) as usize;
++            let x1 = (ox + 1764.0 * k) as usize;
++            for y in (oy + 90.0 * k) as usize..((oy + 139.0 * k) as usize).min(h) {
++                for x in x0..x1.min(w) {
++                    let i = y * w + x;
++                    for ch in 0..4 {
++                        self.output[i][ch] = (self.previous[i][ch] as f32 * (1.0 - p)
++                            + self.final_pixels[i][ch] as f32 * p)
++                            .round() as u8;
++                    }
++                }
++            }
++        }
++        // AnimatedList's rail follows the actual selected row rather than teleporting.
++        if self.rail.get() >= 266.0 && self.rail.get() + 65.0 <= 880.0 {
++            Self::fill(
++                &mut self.output,
++                self.w,
++                self.h,
++                [482.0, self.rail.get() + 9.0, 3.0, 44.0],
++                t::SECONDARY,
++                1.0,
++                (k, ox, oy),
++            );
++        }
++        for widget in &mut self.widgets {
++            let p = widget.value.advance(dt);
++            let y = widget.y;
++            if widget.slider {
++                Self::fill(
++                    &mut self.output,
++                    self.w,
++                    self.h,
++                    [991.0, y + 39.0, 300.0, 23.0],
++                    t::RAISED,
++                    1.0,
++                    (k, ox, oy),
++                );
++                Self::fill(
++                    &mut self.output,
++                    self.w,
++                    self.h,
++                    [1000.0, y + 47.0, 280.0, 4.0],
++                    t::BORDER,
++                    1.0,
++                    (k, ox, oy),
++                );
++                Self::fill(
++                    &mut self.output,
++                    self.w,
++                    self.h,
++                    [1000.0, y + 47.0, 280.0 * p, 4.0],
++                    t::SECONDARY,
++                    1.0,
++                    (k, ox, oy),
++                );
++                Self::disc(
++                    &mut self.output,
++                    self.w,
++                    self.h,
++                    1000.0 + 280.0 * p,
++                    y + 49.0,
++                    7.0,
++                    t::TEXT,
++                    (k, ox, oy),
++                );
++            } else {
++                let color = blend_rgb(t::BORDER, t::ACCENT, p);
++                Self::capsule(
++                    &mut self.output,
++                    self.w,
++                    self.h,
++                    [1210.0, y + 20.0, 72.0, 34.0],
++                    color,
++                    (k, ox, oy),
++                );
++                Self::disc(
++                    &mut self.output,
++                    self.w,
++                    self.h,
++                    1227.0 + 38.0 * p,
++                    y + 37.0,
++                    12.0,
++                    blend_rgb(t::TEXT, t::INK, p),
++                    (k, ox, oy),
++                );
++            }
++        }
++        if let Some([x, y, wide, high]) = self.hover_box {
++            let hover = self.hover.get();
++            let press = self.press.get();
++            // SpotlightCard / GlareHover: bounded edge light and visible pressure.
++            for (r, a) in [
++                ([x + 10.0, y, wide - 20.0, 1.5], hover * 0.7),
++                ([x + 10.0, y + high - 1.5, wide - 20.0, 1.5], hover * 0.4),
++            ] {
++                Self::fill(
++                    &mut self.output,
++                    self.w,
++                    self.h,
++                    r,
++                    t::SECONDARY,
++                    a,
++                    (k, ox, oy),
++                );
++            }
++            if press > 0.0 {
++                Self::fill(
++                    &mut self.output,
++                    self.w,
++                    self.h,
++                    [x + 3.0, y + 3.0, wide - 6.0, high - 6.0],
++                    t::INK,
++                    0.2 * press,
++                    (k, ox, oy),
++                );
++            }
++            if !reduced && self.hover.moving() {
++                let gx = x + wide * hover;
++                Self::fill(
++                    &mut self.output,
++                    self.w,
++                    self.h,
++                    [gx, y + 2.0, 2.0, high - 4.0],
++                    t::SECONDARY,
++                    0.2 * (1.0 - hover),
++                    (k, ox, oy),
++                );
++            }
++        }
++        &self.output
++    }
++    fn fill(
++        out: &mut [[u8; 4]],
++        w: u32,
++        h: u32,
++        r: [f32; 4],
++        col: t::Rgb,
++        alpha: f32,
++        (k, ox, oy): (f32, f32, f32),
++    ) {
++        let [x, y, wide, high] = r;
++        let (x0, x1) = (
++            (ox + x * k).max(0.0) as usize,
++            (ox + (x + wide) * k).max(0.0) as usize,
++        );
++        let rgb = [col.0, col.1, col.2];
++        for y in ((oy + y * k).max(0.0) as usize)
++            ..((oy + (y + high) * k).max(0.0) as usize).min(h as usize)
++        {
++            for x in x0..x1.min(w as usize) {
++                let p = &mut out[y * w as usize + x];
++                for n in 0..3 {
++                    p[n] = (p[n] as f32 * (1.0 - alpha) + rgb[n] as f32 * alpha).round() as u8;
++                }
++            }
++        }
++    }
++    fn disc(
++        out: &mut [[u8; 4]],
++        w: u32,
++        h: u32,
++        x: f32,
++        y: f32,
++        r: f32,
++        col: t::Rgb,
++        geo: (f32, f32, f32),
++    ) {
++        Self::capsule(out, w, h, [x - r, y - r, r * 2.0, r * 2.0], col, geo);
++    }
++    fn capsule(
++        out: &mut [[u8; 4]],
++        w: u32,
++        h: u32,
++        rect: [f32; 4],
++        col: t::Rgb,
++        (k, ox, oy): (f32, f32, f32),
++    ) {
++        let [x, y, wide, high] = rect;
++        let radius = high * 0.5;
++        let rgb = [col.0, col.1, col.2];
++        for yy in ((oy + y * k - 1.0).max(0.0) as usize)
++            ..((oy + (y + high) * k + 1.0) as usize).min(h as usize)
++        {
++            for xx in ((ox + x * k - 1.0).max(0.0) as usize)
++                ..((ox + (x + wide) * k + 1.0) as usize).min(w as usize)
++            {
++                let px = (xx as f32 + 0.5 - ox) / k;
++                let py = (yy as f32 + 0.5 - oy) / k;
++                let cx = px.clamp(x + radius, x + wide - radius);
++                let cy = y + radius;
++                let alpha = (0.5 - (((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - radius) * k)
++                    .clamp(0.0, 1.0);
++                let p = &mut out[yy * w as usize + xx];
++                for n in 0..3 {
++                    p[n] = (p[n] as f32 * (1.0 - alpha) + rgb[n] as f32 * alpha).round() as u8;
++                }
++            }
++        }
++    }
++}
++fn blend_rgb(a: t::Rgb, b: t::Rgb, p: f32) -> t::Rgb {
++    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * p).round() as u8;
++    (mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn cached_animation_retargets_without_allocating_or_repainting_glyphs() {
++        let mut v = super::super::tests::sample_view();
++        v.lines = vec![Line::Row {
++            label: "Toggle".into(),
++            value: "On".into(),
++            values: vec![],
++            control: Control::Switch(true),
++            dim: false,
++            pending: false,
++        }];
++        v.picked = 0;
++        let mut fx = Compositor::new(640, 360);
++        let (_, _, pixels) = super::super::appearance::paint(&v, 640, 360).unwrap();
++        fx.set(pixels, &v, false);
++        fx.advance(1.0, false);
++        if let Line::Row { control, .. } = &mut v.lines[0] {
++            *control = Control::Switch(false);
++        }
++        let (_, _, pixels) = super::super::appearance::paint(&v, 640, 360).unwrap();
++        fx.set(pixels, &v, false);
++        let ptr = fx.output.as_ptr();
++        let start = fx.advance(0.0, false).to_vec();
++        let middle = fx.advance(0.04, false).to_vec();
++        assert_ne!(start, middle, "the actual painted switch must move");
++        assert_eq!(
++            ptr,
++            fx.output.as_ptr(),
++            "ticks reuse the same pixel storage"
++        );
++        let before = fx.widgets[0].value.get();
++        if let Line::Row { control, .. } = &mut v.lines[0] {
++            *control = Control::Switch(true);
++        }
++        let (_, _, pixels) = super::super::appearance::paint(&v, 640, 360).unwrap();
++        fx.set(pixels, &v, false);
++        assert!((before - fx.widgets[0].value.get()).abs() < 0.001);
++        fx.advance(1.0, false);
++        assert!(!fx.moving());
++    }
++}
+diff --git a/crates/larp-hle/src/settings/argenlarp/bridge.rs b/crates/larp-hle/src/settings/argenlarp/bridge.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-hle/src/settings/argenlarp/bridge.rs
+@@ -0,0 +1,248 @@
++//! ArgenLARP native F10; upstream remains the only input and settings owner.
++mod appearance;
++mod compositor;
++mod layout;
++mod motion;
++mod tokens;
++pub(crate) mod graphics;
++pub(super) mod window;
++
++use super::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, Pick, RIGHT, State, UP};
++use appearance::{Control, Line, View, Words};
++use larp_game::settings::{Page, Target, When};
++use std::cell::RefCell;
++
++const DOMAINS: [&str; 6] = ["Graphics", "Engineering", "Controls", "Profiles", "Interface", "Compatibility"];
++const TABS: [&str; 7] = ["Display", "Upscaling", "Frame Generation", "Quality", "Performance", "Picture", "Advanced"];
++#[derive(Default)]
++pub(super) struct Center {
++    domain: usize,
++    tab: usize,
++    row: usize,
++    edit: Option<usize>,
++    previous_keys: Vec<u8>,
++    query: String,
++    focus_wait: bool,
++    pointer_down: bool,
++    slot: usize,
++    painter: RefCell<Option<window::Painter>>,
++}
++#[derive(Clone)]
++enum Item {
++    Option(usize), Visibility(usize), Resolution, Save, Load, Slot,
++    Read(String, String),
++}
++fn tabs(domain: usize) -> Vec<&'static str> { if domain == 0 { TABS.to_vec() } else { vec![DOMAINS[domain]] } }
++fn read(label: &str, value: &str) -> Item { Item::Read(label.into(),value.into()) }
++fn list(s: &State) -> Vec<Item> {
++    let c=&s.menu.center;
++    let mut rows=Vec::new();
++    if c.domain == 3 { return vec![Item::Slot,Item::Save,Item::Load]; }
++    if c.domain == 1 { return larp_gpu::center::rows().into_iter().map(|(k,v)|Item::Read(k,v)).collect(); }
++    if c.domain == 4 { return (0..3).map(Item::Visibility).collect(); }
++    if c.domain == 5 { return vec![read("Runtime", "ArgenLARP / VODKA 0.7.0 ad61e457"),read("AMD RDNA 2 / 3 / 4", "EXPERIMENTAL; FSR, FG off, NVIDIA paths gated"),read("Intel", "UNVERIFIED"),read("Resource-changing settings", "RESTART REQUIRED; no forced live renderer reset"),read("Autosave", "Flush private sibling; commit before publishing runtime value")]; }
++    for (i,o) in s.opts.iter().enumerate() {
++        let k=o.def.key;
++        if o.def.at_launch() || o.def.ini_only() { continue; }
++        let includes=match c.tab {
++            0 => ["display_mode","hdr","sync_interval"].contains(&k),
++            1 => k.starts_with("upscaler") || k == "ray_reconstruction",
++            2 => ["frame_generation","frame_generator","reflex"].contains(&k),
++            3 => o.def.page == Page::Untested,
++            4 => ["frame_rate","texture_detail","panel_scale"].contains(&k),
++            5 => o.def.page == Page::Picture && !["display_mode","hdr","sync_interval","frame_rate","texture_detail","panel_scale","upscaler","upscaler_mode","upscaler_sharpening","upscaler_sharpener","ray_reconstruction","frame_generation","frame_generator","reflex"].contains(&k),
++            _ => o.def.page == Page::Untested,
++        };
++        if includes { rows.push(Item::Option(i)); }
++    }
++    match c.tab {
++        0 => rows.extend([Item::Resolution,read("Resolution policy", "RESTART REQUIRED; supported output modes only. Current output in Engineering."),read("Exclusive fullscreen", "UNSUPPORTED; borderless and windowed are implemented"),read("Refresh / display", "UNSUPPORTED by this runtime; use Windows display settings"),read("Dynamic resolution", "UNSUPPORTED; fixed upscaler scales only")]),
++        1 => rows.extend([read("Upscaler status",&larp_gpu::dlss::status()),read("Render / output", &larp_gpu::dlss::dispatch_sizes().map_or("Not yet dispatched".into(),|[rw,rh,ow,oh]|format!("{rw}x{rh} / {ow}x{oh}")))]),
++        2 => rows.extend([read("Generation status",&larp_gpu::dlssfg::status()),read("FG latency", "Unavailable; no calibrated end-to-end source"),Item::Visibility(2)]),
++        4 => { rows.extend((0..3).map(Item::Visibility)); rows.extend(larp_gpu::center::rows().into_iter().map(|(k,v)|Item::Read(k,v))); },
++        _ => {},
++    }
++    rows
++}
++fn label(s:&State,item:&Item)->String {
++    match item {
++        Item::Option(i)=>s.opts[*i].def.label.into(),
++        Item::Visibility(i)=>graphics::LABELS[*i].into(),
++        Item::Resolution=>"Output resolution (restart)".into(),
++        Item::Slot=>"Named profile".into(),Item::Save=>"Save named profile".into(),Item::Load=>"Load named profile".into(),
++        Item::Read(k,_)=>k.clone(),
++    }
++}
++fn filtered(s:&State)->Vec<Item> { list(s).into_iter().filter(|i|s.menu.center.query.is_empty() || label(s,i).to_lowercase().contains(&s.menu.center.query)).collect() }
++fn reason(s:&State,i:usize,to:Pick)->Option<String> {
++    let o=&s.opts[i];
++    if o.env.is_some() { return Some("Fixed by the launch environment; change it in the launcher".into()); }
++    let v=to.map(|p|o.def.choices[p].value);
++    let nv=larp_gpu::center::adapter().is_some_and(|a|a.vendor==0x10de);
++    match o.def.target {
++        Target::Upscaler if v.is_some_and(|v|v>0.0 && !larp_gpu::dlss::ready(v as u32)) => Some("Backend unavailable on this GPU or required redistributable missing".into()),
++        Target::UpscalerScale if v==Some(1.0) && !larp_gpu::dlss::native_available() => Some("Native / DLAA is unavailable for this console, backend or output".into()),
++        Target::Reflex | Target::RayReconstruction if v.is_some_and(|v|v>0.0) && !nv => Some("Requires supported NVIDIA hardware".into()),
++        Target::FrameGenerator if v==Some(3.0) => Some("XeSS FG requires startup initialization; configure in launcher".into()),
++        Target::FrameGenerator if v==Some(1.0) || v==Some(2.0) => larp_gpu::dlssfg::offered_by(if v==Some(1.0){larp_gpu::dlssfg::Generator::Dlss}else{larp_gpu::dlssfg::Generator::Fsr}).err(),
++        Target::FrameGeneration if v.is_some_and(|v|v>0.0) => match larp_gpu::dlssfg::offered() {
++            Ok((_,most)) if v.unwrap() as u32<=most => None,
++            Ok((_,most))=>Some(format!("Supported maximum is {}x",most+1)),Err(e)=>Some(e),
++        },
++        Target::FirstPersonFov if v.is_some() && !crate::settings::first_person_fov_supported() => Some("Camera hook not verified on this executable".into()),
++        _=>None,
++    }
++}
++fn change(s:&mut State,i:usize,to:Pick) {
++    if to.is_some_and(|p|p>=s.opts[i].def.choices.len()) { return; }
++    if let Some(why)=reason(s,i,to) { s.menu.note=Some(format!("UNSUPPORTED: {why}")); return; }
++    super::change(s,i,to);
++}
++fn profile_path(s:&State)->std::path::PathBuf { s.path.parent().unwrap().join("argenlarp/profiles").join(format!("custom-{}.ini",s.menu.center.slot+1)) }
++fn profile(s:&mut State,write:bool) {
++    let path=profile_path(s);
++    let result=(||->Result<(),String>{
++        if write {
++            std::fs::create_dir_all(path.parent().unwrap()).map_err(|e|e.to_string())?;
++            let mut text=String::from("[argenlarp-graphics]\nversion = 1\n[settings]\n");
++            for o in s.opts.iter().filter(|o|!o.def.at_launch()&&!o.def.ini_only()) { text.push_str(&format!("{} = {}\n",o.def.key,o.wanted.map_or("default",|p|o.def.choices[p].text))); }
++            for i in 0..3 { text.push_str(&format!("argenlarp_visibility_{i} = {}\n",graphics::value(i))); }
++            let previous=super::super::read_settings(&path).map_err(|e|e.to_string())?;
++            super::super::save(&path,previous.as_deref(),&text).map_err(|e|e.to_string())?;
++        } else {
++            if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>65536 { return Err("Profile exceeds 64 KiB".into()); }
++            let text=std::fs::read_to_string(&path).map_err(|e|e.to_string())?;
++            if !text.starts_with("[argenlarp-graphics]\nversion = 1\n") { return Err("Unsupported profile version".into()); }
++            let mut picks=Vec::new();
++            let mut visibility=Vec::new();
++            let mut seen=std::collections::HashSet::new();
++            for e in super::file::File::parse(&text).entries() {
++                if e.key=="version" {continue;}
++                if !seen.insert(e.key.to_owned()) { return Err("Duplicate profile setting".into()); }
++                if let Some(n)=e.key.strip_prefix("argenlarp_visibility_") {
++                    let i=n.parse::<usize>().map_err(|_|"Invalid visibility key")?;
++                    let v=e.value.parse::<usize>().map_err(|_|"Invalid visibility value")?;
++                    if i>=3 || v>=graphics::CHOICES[i].len(){return Err("Invalid visibility".into());}
++                    visibility.push((i,v));continue;
++                }
++                let (i,o)=s.opts.iter().enumerate().find(|(_,o)|o.def.key==e.key&&!o.def.at_launch()&&!o.def.ini_only()).ok_or("Unsupported profile option")?;
++                let to=super::super::parse(o.def,e.value).ok_or("Invalid profile value")?;
++                if to!=o.wanted { if let Some(why)=reason(s,i,to) {return Err(why);} picks.push((i,to)); }
++            }
++            // Each entry commits before its runtime value is published. Failure
++            // is reported with already-committed entries intact, never rolled back blindly.
++            for (i,to) in picks { change(s,i,to); if s.opts[i].wanted!=to {return Err("Profile partially saved; inspect write access and retry".into());} }
++            for (i,v) in visibility { graphics::change(&s.path,i,v)?; }
++        }
++        Ok(())
++    })();
++    s.menu.note=Some(match result {Ok(())=>if write{"Profile saved"}else{"Profile saved and applied according to restart policy"}.into(),Err(e)=>format!("Profile: {e}")});
++}
++pub(super) fn opened(s:&mut State){s.menu.center.previous_keys=vec![0x79];OPEN.store(true,std::sync::atomic::Ordering::Release);larp_gpu::center::set_open(true);}
++pub(super) fn close(s:&mut State){if let Some(p)=s.menu.center.painter.borrow().as_ref(){p.hide();}OPEN.store(false,std::sync::atomic::Ordering::Release);larp_gpu::center::set_open(false);}
++pub(super) fn raw_input(s:&mut State,keys:&[u8])->bool {
++    let c=&mut s.menu.center;
++    if c.focus_wait {c.previous_keys=keys.to_vec();if keys.is_empty(){c.focus_wait=false;}return true;}
++    let pressed:Vec<_>=keys.iter().copied().filter(|k|!c.previous_keys.contains(k)).collect();c.previous_keys=keys.to_vec();
++    if pressed.contains(&0x24)||pressed.contains(&0x23){c.domain=(c.domain+if pressed.contains(&0x24){5}else{1})%6;c.tab=0;c.row=0;c.edit=None;return true;}
++    if pressed.contains(&0x51)||pressed.contains(&0x45){let n=tabs(c.domain).len();c.tab=(c.tab+if pressed.contains(&0x51){n-1}else{1})%n;c.row=0;c.edit=None;return true;}
++    false
++}
++pub(super) fn act_on(s:&mut State,act:u32) {
++    if s.menu.center.domain==2 {s.menu.page=super::CONTROLS_PAGE;super::act_on_controls(s,act);return;}
++    if act&(PREV_PAGE|NEXT_PAGE)!=0 {let c=&mut s.menu.center;let n=tabs(c.domain).len();c.tab=(c.tab+if act&PREV_PAGE!=0{n-1}else{1})%n;c.row=0;c.edit=None;return;}
++    let rows=filtered(s);let n=rows.len();if n==0 {if act&BACK!=0{super::close(s);}return;}
++    let at=s.menu.center.row.min(n-1);
++    if let (Some(edit),Item::Option(i))=(s.menu.center.edit,&rows[at]) {
++        let n=s.opts[*i].def.choices.len()+1;
++        if act&(UP|LEFT)!=0{s.menu.center.edit=Some(super::step_choice(s.opts[*i].def,edit,n-1,n));}
++        else if act&(DOWN|RIGHT)!=0{s.menu.center.edit=Some(super::step_choice(s.opts[*i].def,edit,1,n));}
++        else if act&CONFIRM!=0{s.menu.center.edit=None;change(s,*i,super::pick(edit));}
++        else if act&BACK!=0{s.menu.center.edit=None;}return;
++    }
++    if act&UP!=0{s.menu.center.row=(at+n-1)%n;}
++    else if act&DOWN!=0{s.menu.center.row=(at+1)%n;}
++    else if act&BACK!=0{super::close(s);}
++    else if act&(CONFIRM|LEFT|RIGHT)!=0 {
++        match rows[at] {
++            Item::Option(i)=>if act&(LEFT|RIGHT)!=0{let n=s.opts[i].def.choices.len()+1;let to=super::step_choice(s.opts[i].def,super::index(s.opts[i].wanted),if act&LEFT!=0{n-1}else{1},n);change(s,i,super::pick(to));}else{s.menu.center.edit=Some(super::index(s.opts[i].wanted));},
++            Item::Visibility(i)=>{let to=(graphics::value(i)+1)%graphics::CHOICES[i].len();s.menu.note=Some(match graphics::change(&s.path,i,to){Ok(())=>"Saved; compilation and FG scheduling unchanged".into(),Err(e)=>format!("Save failed; unchanged: {e}")});},
++            Item::Resolution=>{s.menu.note=Some(graphics::next_resolution(&s.path).unwrap_or_else(|e|format!("Resolution unchanged: {e}")));},
++            Item::Slot=>s.menu.center.slot=(s.menu.center.slot+1)%3,
++            Item::Save=>profile(s,true),Item::Load=>profile(s,false),Item::Read(..)=>{},
++        }
++    }
++}
++pub(super) fn owns_fov(s:&State,act:u32)->bool {
++    if s.menu.center.domain!=0 || act&(UP|DOWN|LEFT|RIGHT|CONFIRM|BACK)==0{return false;}
++    filtered(s).get(s.menu.center.row).and_then(|item|match item{Item::Option(i)=>Some(s.opts[*i].def.target==Target::FirstPersonFov),_=>None}).unwrap_or(false)
++}
++fn view(s:&State)->View {
++    let c=&s.menu.center;let rows=filtered(s);let at=c.row.min(rows.len().saturating_sub(1));
++    let mut lines=Vec::new();let mut options=Vec::new();let mut help_title="ArgenLARP F10 Graphics Center".into();let mut help_text="Valid changes autosave. HOME/END sections; Q/E pages.".into();let mut notes=Vec::new();
++    if c.domain==2 {
++        for r in super::control_rows(){let (label,value,_,_)=super::control_row_view(r);lines.push(Line::Row{label:label.into(),value,values:Vec::new(),control:Control::Choice,dim:false,pending:false});}
++    } else {
++        for (row,item) in rows.iter().enumerate(){
++            let label=label(s,item);
++            let (value,values,control,dim)=match item {
++                Item::Option(i)=>{let o=&s.opts[*i];let values=std::iter::once(o.text(None)).chain((0..o.def.choices.len()).map(|p|o.text(Some(p)))).collect::<Vec<_>>();
++                    let policy=match o.when(s.live){When::Now=>"LIVE SAFE",When::Reset=>"TRANSACTIONAL",When::Start(_)=>"RESTART REQUIRED"};
++                    if row==at{help_title=label.clone();help_text=o.def.about.into();notes.push(format!("{policy}; saved: {}; running: {}",o.text(o.wanted),o.text(o.running)));notes.push(super::file::when(o.when(s.live)));options=values.iter().enumerate().map(|(p,v)|(match reason(s,*i,super::pick(p)){Some(why)=>format!("{v} — UNSUPPORTED: {why}"),None=>v.clone()},p==super::index(o.wanted))).collect();if o.def.page==Page::Untested{notes.push("Experimental: host visual behavior requires gameplay validation".into());}}
++                    (format!("{} [{policy}]",o.text(o.wanted)),values,if o.env.is_some(){Control::ReadOnly}else{Control::Choice},o.env.is_some())},
++                Item::Visibility(i)=>(format!("{} — saved independently",graphics::CHOICES[*i][graphics::value(*i)]),Vec::new(),Control::ReadOnly,false),
++                Item::Read(_,v)=>(v.clone(),Vec::new(),Control::ReadOnly,true),
++                Item::Resolution=>("Select next supported mode; restart".into(),Vec::new(),Control::Action,false),
++                Item::Slot=>(format!("Custom {}",c.slot+1),Vec::new(),Control::Action,false),
++                _=>("Enter".into(),Vec::new(),Control::Action,false),
++            };
++            lines.push(Line::Row{label,value,values,control,dim,pending:false});
++        }
++    }
++    View{chinese:false,title:"ARGENLARP".into(),tabs:tabs(c.domain).iter().map(|s|s.to_uppercase()).collect(),tab:c.tab,lines,picked:if c.domain==2{s.menu.cursor[super::CONTROLS_PAGE]}else{at},help_title,help_text,options,choosing:if c.domain==2{s.menu.edit}else{c.edit},notes,foot_note:s.menu.note.clone(),pad:false,ask_reset:false,domains:DOMAINS.iter().map(|s|s.to_string()).collect(),domain:c.domain,query:String::new(),graph:Vec::new(),modal:None,detail:0,see:20,text:1.0,status:if s.menu.note.as_ref().is_some_and(|n|n.contains("failed")||n.contains("UNSUPPORTED")){"CHECK SETTING STATUS"}else{"VALID CHANGES AUTOSAVE"}.into(),words:Words{options:"Supported options / application status".into(),buttons:[("".into(),'Y'),("".into(),'X'),("TAB".into(),'T'),("SELECT".into(),'A'),("BACK".into(),'B')],reset_title:String::new(),reset_text:String::new(),yes:"YES".into(),no:"NO".into()}}
++}
++pub(super) fn show(s:&State)->bool {let v=view(s);let mut p=s.menu.center.painter.borrow_mut();if let Some(p)=p.as_ref(){p.publish(v);}else{*p=Some(window::Painter::start(v));}true}
++static OPEN:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
++#[cfg(test)]
++pub(crate) fn test_option_row(guard:&Option<State>,target:Target)->usize {let s=guard.as_ref().unwrap();list(s).iter().position(|i|matches!(i,Item::Option(n) if s.opts[*n].def.target==target)).unwrap()}
++pub(super) fn pointer_message(hwnd:*mut std::ffi::c_void,message:u32,wparam:usize,lparam:isize)->Option<isize>{
++    use windows_sys::Win32::{Foundation::RECT,UI::WindowsAndMessaging::*};
++    window::event(hwnd,message);if !OPEN.load(std::sync::atomic::Ordering::Acquire){return None;}
++    if message==WM_KILLFOCUS{if let Some(s)=super::super::state().as_mut(){s.menu.repeat=None;s.menu.center.focus_wait=true;s.menu.center.previous_keys.clear();s.menu.center.pointer_down=false;}return None;}
++    if !matches!(message,WM_LBUTTONDOWN|WM_LBUTTONUP|WM_MOUSEWHEEL|WM_MOUSEMOVE){return None;}
++    let mut guard=super::super::state();let s=guard.as_mut()?;if s.menu.rebind.is_some(){return None;}
++    if message==WM_LBUTTONUP{s.menu.center.pointer_down=false;window::pointer(None,false);return Some(0);}
++    if message==WM_MOUSEWHEEL{act_on(s,if (wparam>>16) as u16 as i16>0{UP}else{DOWN});super::show(s);return Some(0);}
++    let mut rect=RECT::default();unsafe{GetClientRect(hwnd,&mut rect);}
++    let x=lparam as u16 as i16 as i32;let y=(lparam>>16) as u16 as i16 as i32-window::input_offset();window::pointer(layout::point(rect.right,rect.bottom,x,y),false);
++    if message==WM_MOUSEMOVE{return Some(0);}
++    let v=view(s);let positions=appearance::visible_rows(&v);
++    if let Some(hit)=layout::hit(rect.right,rect.bottom,x,y,&positions,v.tabs.len(),v.choosing.map(|_|v.options.len().min(11))){match hit{
++        layout::Hit::Domain(i) if i<DOMAINS.len()=>{s.menu.center.domain=i;s.menu.center.tab=0;s.menu.center.row=0;s.menu.center.edit=None;},
++        layout::Hit::Tab(i)=>{s.menu.center.tab=i.min(tabs(s.menu.center.domain).len()-1);s.menu.center.row=0;s.menu.center.edit=None;},
++        layout::Hit::Close=>super::close(s),
++        layout::Hit::Choice(i)=>{let to=v.choosing.unwrap_or(0).saturating_sub(10)+i;if s.menu.center.domain==2{s.menu.edit=Some(to);}else{s.menu.center.edit=Some(to);}act_on(s,CONFIRM);},
++        layout::Hit::Row(i)|layout::Hit::Previous(i)|layout::Hit::Next(i)=>{if s.menu.center.domain==2{s.menu.cursor[super::CONTROLS_PAGE]=i;}else{s.menu.center.row=i;}act_on(s,match hit{layout::Hit::Previous(_)=>LEFT,layout::Hit::Next(_)=>RIGHT,_=>CONFIRM});},_=>{}
++    }if s.menu.open{super::show(s);}}
++    Some(0)
++}
++
++#[cfg(test)]
++pub(super) mod tests {
++    use super::*;
++    struct Scratch(std::path::PathBuf);
++    impl Scratch { fn new(name:&str)->Self { let path=std::env::temp_dir().join(format!("argenlarp-{name}-{}",std::process::id()));std::fs::create_dir(&path).unwrap();Self(path) } }
++    impl Drop for Scratch { fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);} }
++    fn state(path:std::path::PathBuf)->State{State{path,file:super::super::super::file::File::parse("; preserved\n[picture]\n"),opts:larp_game::settings::SETTINGS.iter().map(|def|super::super::super::Opt{def,wanted:None,running:None,queued:None,title:None,env:None}).collect(),menu:super::super::Menu::default(),manager:None,live:false,applied:false}}
++    pub(super) fn sample_view()->View{view(&state(std::env::temp_dir().join("argenlarp-window-fixture.ini")))}
++    #[test]
++    fn autosave_commits_before_publishing_and_preserves_external_edits(){
++        let scratch=Scratch::new("f10-autosave");let p=scratch.0.join("settings.ini");std::fs::write(&p,"; external\n[picture]\nfuture = keep\n").unwrap();let mut s=state(p.clone());let i=s.opts.iter().position(|o|o.def.key=="reflection_quality").unwrap();change(&mut s,i,Some(0));assert_eq!(s.opts[i].wanted,Some(0));assert_eq!(s.opts[i].running,None);assert!(s.opts[i].queued.is_none());let t=std::fs::read_to_string(p).unwrap();assert!(t.contains("future = keep"));assert!(t.contains("reflection_quality = low"));
++    }
++    #[test]
++    fn failed_save_leaves_running_and_saved_values_unchanged(){let scratch=Scratch::new("f10-fail");let mut s=state(scratch.0.join("absent/settings.ini"));let i=s.opts.iter().position(|o|o.def.key=="reflection_quality").unwrap();change(&mut s,i,Some(0));assert_eq!(s.opts[i].wanted,None);assert_eq!(s.opts[i].running,None);assert!(s.menu.note.as_ref().unwrap().contains("Could not save"));}
++    #[test]
++    fn all_supported_quality_options_are_reachable_and_dangerous_ones_stay_hidden(){let mut s=state(std::env::temp_dir().join("f10-coverage.ini"));s.menu.center.tab=3;let rows=list(&s);for (i,o) in s.opts.iter().enumerate().filter(|(_,o)|o.def.page==Page::Untested&&!o.def.at_launch()&&!o.def.ini_only()){assert!(rows.iter().any(|r|matches!(r,Item::Option(n) if *n==i)),"{}",o.def.key);}}
++    #[test]
++    fn long_lists_render_at_all_output_shapes(){let mut v=sample_view();let source=v.lines.clone();for _ in 0..12{v.lines.extend(source.iter().cloned());}v.picked=v.lines.len()-1;for (w,h) in [(640,360),(1264,681),(1920,1080),(2560,1080),(1024,768)]{let (pw,ph,p)=appearance::paint(&v,w,h).unwrap();assert_eq!((pw,ph),(w,h));assert_eq!(p.len(),(w*h)as usize);}}
++}
+diff --git a/crates/larp-hle/src/settings/argenlarp/window.rs b/crates/larp-hle/src/settings/argenlarp/window.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-hle/src/settings/argenlarp/window.rs
+@@ -0,0 +1,620 @@
++//! One reusable runtime-owned HWND. No input hook, per-open thread, or GPU objects.
++use super::{
++    appearance::{View, paint},
++    motion::{Visibility, reduced},
++    tokens,
++};
++use std::sync::{Arc, Mutex, OnceLock};
++use std::time::{Duration, Instant};
++use windows_sys::Win32::{
++    Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW,
++    UI::WindowsAndMessaging::*,
++};
++
++#[derive(Default)]
++struct Mailbox {
++    open: bool,
++    ending: bool,
++    view: Option<Arc<View>>,
++    revision: u64,
++    signal: u64,
++    unfocused: bool,
++    pointer: Option<(f32, f32)>,
++    pointer_down: bool,
++}
++struct Worker {
++    shared: Arc<(Mutex<Mailbox>, Wake)>,
++    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
++}
++static WORKER: OnceLock<Worker> = OnceLock::new();
++static OWNER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
++static OFFSET: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
++#[cfg(test)]
++static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++#[cfg(test)]
++static PAINTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++#[cfg(test)]
++static IDLE_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++pub(super) fn input_offset() -> i32 {
++    OFFSET.load(std::sync::atomic::Ordering::Acquire)
++}
++pub(super) fn pointer(point: Option<(f32, f32)>, down: bool) {
++    if let Some(w) = WORKER.get() {
++        let mut s = w.shared.0.lock().unwrap_or_else(|e| e.into_inner());
++        if s.pointer != point || s.pointer_down != down {
++            s.pointer = point;
++            s.pointer_down = down;
++            s.signal = s.signal.wrapping_add(1);
++            w.shared.1.notify_one();
++        }
++    }
++}
++
++/// Geometry/focus events come from the existing title window procedure. A
++/// settled or closed painter sleeps until an event; it never polls the game.
++pub(super) fn event(hwnd: HWND, message: u32) {
++    if !matches!(
++        message,
++        WM_SIZE
++            | WM_MOVE
++            | WM_SETFOCUS
++            | WM_KILLFOCUS
++            | WM_ACTIVATE
++            | WM_NCDESTROY
++            | WM_SETTINGCHANGE
++    ) {
++        return;
++    }
++    unsafe {
++        let mut pid = 0;
++        GetWindowThreadProcessId(hwnd, &mut pid);
++        if pid != std::process::id() || GetAncestor(hwnd, GA_ROOT) != hwnd {
++            return;
++        }
++        if message == WM_NCDESTROY {
++            let _ = OWNER.compare_exchange(
++                hwnd as isize,
++                0,
++                std::sync::atomic::Ordering::AcqRel,
++                std::sync::atomic::Ordering::Acquire,
++            );
++        } else if matches!(message, WM_SETFOCUS | WM_ACTIVATE) && GetForegroundWindow() == hwnd {
++            OWNER.store(hwnd as isize, std::sync::atomic::Ordering::Release);
++        }
++    }
++    if let Some(w) = WORKER.get() {
++        let (lock, wake) = &*w.shared;
++        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
++        if message == WM_KILLFOCUS || message == WM_NCDESTROY {
++            s.unfocused = true;
++        }
++        if message == WM_SETFOCUS {
++            s.unfocused = false;
++        }
++        s.signal = s.signal.wrapping_add(1);
++        wake.notify_one();
++    }
++}
++#[derive(Clone)]
++pub(super) struct Painter(Arc<(Mutex<Mailbox>, Wake)>);
++#[derive(Default)]
++struct Wake(std::sync::atomic::AtomicU32);
++impl Wake {
++    fn notify_one(&self) {
++        let thread = self.0.load(std::sync::atomic::Ordering::Acquire);
++        if thread != 0 {
++            unsafe {
++                PostThreadMessageW(thread, WM_APP, 0, 0);
++            }
++        }
++    }
++    fn notify_all(&self) {
++        self.notify_one();
++    }
++}
++impl Painter {
++    pub(super) fn start(view: View) -> Self {
++        let w = WORKER.get_or_init(|| {
++            let shared = Arc::new((Mutex::new(Mailbox::default()), Wake::default()));
++            let cloned = shared.clone();
++            let thread = std::thread::Builder::new()
++                .name("argenlarp-f10-painter".into())
++                .spawn(move || run(cloned))
++                .ok();
++            Worker {
++                shared,
++                thread: Mutex::new(thread),
++            }
++        });
++        let p = Self(w.shared.clone());
++        p.publish(view);
++        p
++    }
++    pub(super) fn publish(&self, view: View) {
++        let (lock, wake) = &*self.0;
++        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
++        if s.ending {
++            return;
++        }
++        s.open = true;
++        s.view = Some(Arc::new(view));
++        s.revision = s.revision.wrapping_add(1);
++        wake.notify_one();
++    }
++    pub(super) fn hide(&self) {
++        let (lock, wake) = &*self.0;
++        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
++        s.open = false;
++        s.signal = s.signal.wrapping_add(1);
++        wake.notify_one();
++    }
++}
++pub fn shutdown() {
++    if let Some(w) = WORKER.get() {
++        let (lock, wake) = &*w.shared;
++        {
++            let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
++            s.ending = true;
++            s.open = false;
++            s.view = None;
++            wake.notify_all();
++        }
++        if let Some(t) = w.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
++            let _ = t.join();
++        }
++    }
++}
++
++struct Surface {
++    dc: HDC,
++    bitmap: HBITMAP,
++    old: HGDIOBJ,
++    bits: *mut std::ffi::c_void,
++    w: i32,
++    h: i32,
++}
++impl Surface {
++    unsafe fn new(w: i32, h: i32) -> Option<Self> {
++        unsafe {
++            let dc = CreateCompatibleDC(std::ptr::null_mut());
++            if dc.is_null() {
++                return None;
++            }
++            let info = BITMAPINFO {
++                bmiHeader: BITMAPINFOHEADER {
++                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
++                    biWidth: w,
++                    biHeight: -h,
++                    biPlanes: 1,
++                    biBitCount: 32,
++                    biCompression: BI_RGB,
++                    ..Default::default()
++                },
++                ..Default::default()
++            };
++            let mut bits = std::ptr::null_mut();
++            let bitmap = CreateDIBSection(
++                dc,
++                &info,
++                DIB_RGB_COLORS,
++                &mut bits,
++                std::ptr::null_mut(),
++                0,
++            );
++            if bitmap.is_null() || bits.is_null() {
++                if !bitmap.is_null() {
++                    DeleteObject(bitmap);
++                }
++                DeleteDC(dc);
++                return None;
++            }
++            let old = SelectObject(dc, bitmap);
++            Some(Self {
++                dc,
++                bitmap,
++                old,
++                bits,
++                w,
++                h,
++            })
++        }
++    }
++    unsafe fn pixels(&mut self, pixels: &[[u8; 4]]) {
++        unsafe {
++            let out = std::slice::from_raw_parts_mut(self.bits.cast::<u8>(), pixels.len() * 4);
++            for (out, &[r, g, b, a]) in out.chunks_exact_mut(4).zip(pixels) {
++                let pm = |c: u8| ((c as u16 * a as u16 + 127) / 255) as u8;
++                out.copy_from_slice(&[pm(b), pm(g), pm(r), a]);
++            }
++        }
++    }
++}
++impl Drop for Surface {
++    fn drop(&mut self) {
++        unsafe {
++            SelectObject(self.dc, self.old);
++            DeleteObject(self.bitmap);
++            DeleteDC(self.dc);
++        }
++    }
++}
++
++fn run(shared: Arc<(Mutex<Mailbox>, Wake)>) {
++    unsafe {
++        // Create the message queue before publishing its thread ID. Mailbox
++        // events and synchronous owner messages both wake the native wait.
++        let mut seed = MSG::default();
++        PeekMessageW(&mut seed, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
++        shared.1.0.store(
++            windows_sys::Win32::System::Threading::GetCurrentThreadId(),
++            std::sync::atomic::Ordering::Release,
++        );
++        let class: Vec<u16> = "ArgenLARP-F10-Companion\0".encode_utf16().collect();
++        let instance = GetModuleHandleW(std::ptr::null());
++        RegisterClassW(&WNDCLASSW {
++            lpfnWndProc: Some(DefWindowProcW),
++            hInstance: instance,
++            lpszClassName: class.as_ptr(),
++            ..Default::default()
++        });
++        let window = CreateWindowExW(
++            WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
++            class.as_ptr(),
++            class.as_ptr(),
++            WS_POPUP,
++            0,
++            0,
++            1,
++            1,
++            std::ptr::null_mut(),
++            std::ptr::null_mut(),
++            instance,
++            std::ptr::null(),
++        );
++        if window.is_null() {
++            tracing::error!("ArgenLARP F10: could not create UI window");
++            return;
++        }
++        let mut surface: Option<Surface> = None;
++        let mut compositor: Option<super::compositor::Compositor> = None;
++        let mut revision = 0;
++        let mut visibility = Visibility::default();
++        let mut last = Instant::now();
++        let mut was_foreground = false;
++        let mut position = (0, 0);
++        let mut alpha_before = 0;
++        loop {
++            #[cfg(test)]
++            TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++            #[cfg(test)]
++            IDLE_CLOSED.store(false, std::sync::atomic::Ordering::Release);
++            let (lock, _wake) = &*shared;
++            let s = lock.lock().unwrap_or_else(|e| e.into_inner());
++            if s.ending {
++                break;
++            }
++            let open = s.open;
++            let next = s.revision;
++            let signal = s.signal;
++            let unfocused = s.unfocused;
++            let point = s.pointer;
++            let pointer_down = s.pointer_down;
++            let view = s.view.clone();
++            drop(s);
++            let now = Instant::now();
++            let dt = now.duration_since(last).as_secs_f32();
++            last = now;
++            let reduced = reduced();
++            visibility.value.advance(dt);
++            visibility.set(open, reduced);
++            let alpha = (visibility.value.get() * 255.0).round() as u8;
++            let foreground = GetForegroundWindow();
++            let mut target = OWNER.load(std::sync::atomic::Ordering::Acquire) as HWND;
++            if target.is_null() {
++                target = foreground;
++            }
++            let mut pid = 0;
++            GetWindowThreadProcessId(target, &mut pid);
++            let focused = !target.is_null()
++                && !unfocused
++                && target != window
++                && target == foreground
++                && IsWindow(target) != 0
++                && pid == std::process::id()
++                && IsIconic(target) == 0;
++            if !focused || !visibility.shown() {
++                ShowWindow(window, SW_HIDE);
++                was_foreground = false;
++                if !open && !visibility.shown() {
++                    surface = None;
++                    compositor = None;
++                    revision = 0;
++                    super::appearance::clear_fonts();
++                }
++            } else if let Some(view) = view.as_ref() {
++                let mut rect = RECT::default();
++                let mut origin = POINT::default();
++                GetClientRect(target, &mut rect);
++                ClientToScreen(target, &mut origin);
++                let (w, h) = (rect.right, rect.bottom);
++                if w >= 64 && h >= 36 {
++                    let resize = surface.as_ref().is_none_or(|s| s.w != w || s.h != h);
++                    let content_changed = resize || revision != next;
++                    if content_changed {
++                        if let Some((_, _, pixels)) = paint(view, w as u32, h as u32) {
++                            #[cfg(test)]
++                            PAINTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                            if resize {
++                                surface = Surface::new(w, h);
++                                compositor =
++                                    Some(super::compositor::Compositor::new(w as u32, h as u32));
++                            }
++                            if let Some(compositor) = compositor.as_mut() {
++                                compositor.set(pixels, view, reduced);
++                                revision = next;
++                            }
++                        }
++                    }
++                    let offset = if reduced {
++                        0
++                    } else {
++                        ((1.0 - visibility.value.get()) * tokens::TRANSLATE).round() as i32
++                    };
++                    origin.y += offset;
++                    OFFSET.store(offset, std::sync::atomic::Ordering::Release);
++                    let mut animated = false;
++                    if let (Some(surface), Some(compositor)) =
++                        (surface.as_mut(), compositor.as_mut())
++                    {
++                        compositor.pointer(point, pointer_down, view, reduced);
++                        animated = compositor.moving();
++                        if content_changed || animated {
++                            surface.pixels(
++                                compositor.advance(if content_changed { 0.0 } else { dt }, reduced),
++                            );
++                        }
++                    }
++                    if let Some(surface) = surface.as_ref() {
++                        if content_changed
++                            || animated
++                            || alpha_before != alpha
++                            || position != (origin.x, origin.y)
++                            || !was_foreground
++                        {
++                            // Alpha/translation reuse this cached DIB; no glyph rasterization per tick.
++                            // Translation is clipped to the owner's client area.
++                            let size = SIZE {
++                                cx: w,
++                                cy: h - offset,
++                            };
++                            let zero = POINT::default();
++                            let blend = BLENDFUNCTION {
++                                BlendOp: AC_SRC_OVER as u8,
++                                SourceConstantAlpha: alpha,
++                                AlphaFormat: AC_SRC_ALPHA as u8,
++                                BlendFlags: 0,
++                            };
++                            SetWindowLongPtrW(window, GWLP_HWNDPARENT, target as isize);
++                            UpdateLayeredWindow(
++                                window,
++                                std::ptr::null_mut(),
++                                &origin,
++                                &size,
++                                surface.dc,
++                                &zero,
++                                0,
++                                &blend,
++                                ULW_ALPHA,
++                            );
++                            SetWindowPos(
++                                window,
++                                HWND_TOPMOST,
++                                origin.x,
++                                origin.y,
++                                w,
++                                h,
++                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
++                            );
++                            position = (origin.x, origin.y);
++                            alpha_before = alpha;
++                        }
++                    }
++                    was_foreground = true;
++                } else {
++                    ShowWindow(window, SW_HIDE);
++                    was_foreground = false;
++                }
++            }
++            let mut msg = MSG::default();
++            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
++                TranslateMessage(&msg);
++                DispatchMessageW(&msg);
++            }
++            let s = lock.lock().unwrap_or_else(|e| e.into_inner());
++            if s.ending {
++                break;
++            }
++            // Recheck the exact observed mailbox before waiting: a publish/hide
++            // during rasterization must not lose its wakeup.
++            if s.open != open || s.revision != next || s.signal != signal {
++                continue;
++            }
++            if visibility.value.moving() || compositor.as_ref().is_some_and(|c| c.moving()) {
++                drop(s);
++                MsgWaitForMultipleObjectsEx(
++                    0,
++                    std::ptr::null(),
++                    16,
++                    QS_ALLINPUT,
++                    MWMO_INPUTAVAILABLE,
++                );
++            } else {
++                #[cfg(test)]
++                IDLE_CLOSED.store(!s.open, std::sync::atomic::Ordering::Release);
++                drop(s);
++                MsgWaitForMultipleObjectsEx(
++                    0,
++                    std::ptr::null(),
++                    u32::MAX,
++                    QS_ALLINPUT,
++                    MWMO_INPUTAVAILABLE,
++                );
++            }
++        }
++        ShowWindow(window, SW_HIDE);
++        drop(surface);
++        DestroyWindow(window);
++        UnregisterClassW(class.as_ptr(), instance);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::Ordering::Relaxed;
++
++    unsafe fn pump() {
++        unsafe {
++            let mut msg = MSG::default();
++            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
++                TranslateMessage(&msg);
++                DispatchMessageW(&msg);
++            }
++        }
++    }
++    fn until(mut predicate: impl FnMut() -> bool) {
++        let began = Instant::now();
++        while !predicate() {
++            unsafe {
++                pump();
++            }
++            assert!(
++                began.elapsed() < Duration::from_secs(10),
++                "native UI deadline"
++            );
++            std::thread::sleep(Duration::from_millis(5));
++        }
++    }
++    #[test]
++    fn native_window_resize_focus_minimize_shutdown_and_reopen() {
++        #[link(name = "user32")]
++        unsafe extern "system" {
++            fn GetGuiResources(process: HANDLE, flags: u32) -> u32;
++        }
++        let counts = || unsafe {
++            (
++                GetGuiResources(-1isize as HANDLE, 0),
++                GetGuiResources(-1isize as HANDLE, 1),
++            )
++        };
++        unsafe {
++            let class: Vec<u16> = "ArgenLARP-UI-Test-Owner\0".encode_utf16().collect();
++            let instance = GetModuleHandleW(std::ptr::null());
++            RegisterClassW(&WNDCLASSW {
++                lpfnWndProc: Some(DefWindowProcW),
++                hInstance: instance,
++                lpszClassName: class.as_ptr(),
++                ..Default::default()
++            });
++            let owner = CreateWindowExW(
++                0,
++                class.as_ptr(),
++                class.as_ptr(),
++                WS_OVERLAPPEDWINDOW,
++                50,
++                50,
++                660,
++                420,
++                std::ptr::null_mut(),
++                std::ptr::null_mut(),
++                instance,
++                std::ptr::null(),
++            );
++            assert!(!owner.is_null());
++            ShowWindow(owner, SW_SHOW);
++            let current = windows_sys::Win32::System::Threading::GetCurrentThreadId();
++            let foreground = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
++            if foreground != 0 && foreground != current {
++                windows_sys::Win32::System::Threading::AttachThreadInput(current, foreground, 1);
++            }
++            BringWindowToTop(owner);
++            SetForegroundWindow(owner);
++            if foreground != 0 && foreground != current {
++                windows_sys::Win32::System::Threading::AttachThreadInput(current, foreground, 0);
++            }
++            println!("native window: acquiring test owner focus");
++            until(|| GetForegroundWindow() == owner);
++            OWNER.store(owner as isize, std::sync::atomic::Ordering::Release);
++            let baseline = counts();
++            for generation in 0..2 {
++                let shared = Arc::new((Mutex::new(Mailbox::default()), Wake::default()));
++                let worker_shared = shared.clone();
++                let thread = std::thread::spawn(move || run(worker_shared));
++                let painter = Painter(shared.clone());
++                let before = PAINTS.load(Relaxed);
++                painter.publish(super::super::tests::sample_view());
++                println!("native window generation {generation}: waiting for first paint");
++                until(|| PAINTS.load(Relaxed) > before);
++                std::thread::sleep(Duration::from_millis(250));
++                assert_eq!(
++                    GetForegroundWindow(),
++                    owner,
++                    "companion must not take focus"
++                );
++                for _ in 0..20 {
++                    painter.hide();
++                    painter.publish(super::super::tests::sample_view());
++                }
++                let painted = PAINTS.load(Relaxed);
++                MoveWindow(owner, 80, 70, 820 + generation * 80, 500, 1);
++                {
++                    let (lock, wake) = &*shared;
++                    lock.lock().unwrap().signal += 1;
++                    wake.notify_one();
++                }
++                until(|| PAINTS.load(Relaxed) > painted);
++                println!("native window generation {generation}: resized");
++                ShowWindow(owner, SW_MINIMIZE);
++                {
++                    let (lock, wake) = &*shared;
++                    lock.lock().unwrap().signal += 1;
++                    wake.notify_one();
++                }
++                std::thread::sleep(Duration::from_millis(30));
++                ShowWindow(owner, SW_RESTORE);
++                SetForegroundWindow(owner);
++                {
++                    let (lock, wake) = &*shared;
++                    lock.lock().unwrap().signal += 1;
++                    wake.notify_one();
++                }
++                painter.hide();
++                println!("native window generation {generation}: restored; waiting for idle close");
++                until(|| IDLE_CLOSED.load(std::sync::atomic::Ordering::Acquire));
++                let ticks = TICKS.load(Relaxed);
++                std::thread::sleep(Duration::from_millis(100));
++                assert_eq!(TICKS.load(Relaxed), ticks, "closed painter must not poll");
++                // Stop with a new paint/entrance still pending, then recreate a
++                // worker as a new runtime process would after shutdown.
++                painter.publish(super::super::tests::sample_view());
++                {
++                    let (lock, wake) = &*shared;
++                    lock.lock().unwrap().ending = true;
++                    wake.notify_all();
++                }
++                until(|| thread.is_finished());
++                thread.join().unwrap();
++                let after = counts();
++                println!(
++                    "native generation {generation}: baseline GDI/USER {baseline:?}, after shutdown {after:?}, paint count {}",
++                    PAINTS.load(Relaxed)
++                );
++                assert!(after.0 <= baseline.0 + 2, "GDI resources leaked");
++                assert!(after.1 <= baseline.1 + 2, "USER resources leaked");
++            }
++            OWNER.store(0, std::sync::atomic::Ordering::Release);
++            DestroyWindow(owner);
++            UnregisterClassW(class.as_ptr(), instance);
++        }
++    }
++}
+diff --git a/crates/larp-hle/src/settings/argenlarp/tokens.rs b/crates/larp-hle/src/settings/argenlarp/tokens.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-hle/src/settings/argenlarp/tokens.rs
+@@ -0,0 +1,37 @@
++//! Shared native ArgenLARP tokens. No runtime libraries or renderer dependencies.
++pub type Rgb = (u8, u8, u8);
++pub const BACKGROUND: Rgb = (14, 18, 23);
++pub const SURFACE: Rgb = (23, 29, 36);
++pub const RAISED: Rgb = (31, 39, 47);
++pub const WELL: Rgb = (18, 24, 30);
++pub const FAINT: Rgb = (100, 121, 130);
++pub const BORDER: Rgb = (49, 61, 69);
++pub const TEXT: Rgb = (234, 236, 229);
++pub const MUTED: Rgb = (160, 174, 178);
++pub const ACCENT: Rgb = (194, 232, 112);
++pub const SECONDARY: Rgb = (117, 214, 192);
++pub const WARNING: Rgb = (229, 189, 114);
++pub const ERROR: Rgb = (239, 126, 126);
++pub const SUCCESS: Rgb = (137, 206, 155);
++pub const INK: Rgb = (16, 24, 32);
++pub const BODY_FACE: &str = "Segoe UI";
++pub const HEAD_FACE: &str = "Bahnschrift SemiBold";
++pub const CHINESE_FACE: &str = "Microsoft YaHei UI";
++pub const RADIUS: f32 = 12.0;
++pub const GAP: f32 = 12.0;
++pub const BORDER_WIDTH: f32 = 1.0;
++pub const PANEL_ENTER_MS: f32 = 250.0;
++pub const PANEL_EXIT_MS: f32 = 180.0;
++pub const CONTROL_MS: f32 = 160.0;
++pub const SECTION_MS: f32 = 200.0;
++pub const DROPDOWN_MS: f32 = 200.0;
++pub const TRANSLATE: f32 = 18.0;
++pub const WEIGHT_REGULAR: i32 = 400;
++pub const WEIGHT_STRONG: i32 = 600;
++pub const Z_STATUS: u8 = 0;
++pub const Z_SETTINGS: u8 = 1;
++pub const Z_MODAL: u8 = 2;
++
++pub const fn array(c: Rgb) -> [u8; 3] {
++    [c.0, c.1, c.2]
++}
+diff --git a/crates/larp-hle/src/settings/argenlarp/motion.rs b/crates/larp-hle/src/settings/argenlarp/motion.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-hle/src/settings/argenlarp/motion.rs
+@@ -0,0 +1,208 @@
++//! Bounded, interruptible native transitions. Time is supplied by the owner.
++use super::tokens;
++
++#[derive(Clone, Copy, Debug)]
++pub struct Value {
++    from: f32,
++    target: f32,
++    elapsed: f32,
++    duration: f32,
++}
++impl Value {
++    pub const fn new(value: f32) -> Self {
++        Self {
++            from: value,
++            target: value,
++            elapsed: 0.0,
++            duration: 0.0,
++        }
++    }
++    pub fn get(&self) -> f32 {
++        if self.duration <= 0.0 {
++            return self.target;
++        }
++        let x = (self.elapsed / self.duration).clamp(0.0, 1.0);
++        // Shared strong ease-out: cubic-bezier(0.23, 1, 0.32, 1).
++        let (mut lo, mut hi) = (0.0, 1.0);
++        for _ in 0..12 {
++            let t = (lo + hi) * 0.5;
++            let u = 1.0 - t;
++            let bx = 3.0 * u * u * t * 0.23 + 3.0 * u * t * t * 0.32 + t * t * t;
++            if bx < x {
++                lo = t;
++            } else {
++                hi = t;
++            }
++        }
++        let t = if x <= 0.0 {
++            0.0
++        } else if x >= 1.0 {
++            1.0
++        } else {
++            (lo + hi) * 0.5
++        };
++        self.from + (self.target - self.from) * (1.0 - (1.0 - t).powi(3))
++    }
++    pub fn target(&mut self, to: f32, duration_ms: f32, reduced: bool) {
++        if reduced {
++            self.from = to;
++            self.target = to;
++            self.elapsed = 0.0;
++            self.duration = 0.0;
++            return;
++        }
++        if self.target == to {
++            return;
++        }
++        self.from = self.get();
++        self.target = to;
++        self.elapsed = 0.0;
++        self.duration = if reduced {
++            0.0
++        } else {
++            duration_ms.max(0.0) / 1000.0
++        };
++    }
++    pub fn advance(&mut self, seconds: f32) -> f32 {
++        if seconds.is_finite() {
++            self.elapsed = (self.elapsed + seconds.max(0.0)).min(self.duration);
++        }
++        self.get()
++    }
++    pub fn moving(&self) -> bool {
++        self.elapsed < self.duration
++    }
++    pub fn settle(&mut self) {
++        self.elapsed = self.duration;
++    }
++}
++
++#[derive(Debug)]
++pub struct Visibility {
++    pub value: Value,
++    pub open: bool,
++}
++impl Default for Visibility {
++    fn default() -> Self {
++        Self {
++            value: Value::new(0.0),
++            open: false,
++        }
++    }
++}
++impl Visibility {
++    pub fn set(&mut self, open: bool, reduced: bool) {
++        self.open = open;
++        self.value.target(
++            if open { 1.0 } else { 0.0 },
++            if open {
++                tokens::PANEL_ENTER_MS
++            } else {
++                tokens::PANEL_EXIT_MS
++            },
++            reduced,
++        );
++    }
++    pub fn interactive(&self) -> bool {
++        self.open
++    }
++    pub fn shown(&self) -> bool {
++        self.open || self.value.get() > 0.0
++    }
++}
++
++#[derive(Default, Debug)]
++pub struct Edge {
++    down: bool,
++    armed: bool,
++}
++impl Edge {
++    pub fn sample(&mut self, down: bool, focused: bool) -> bool {
++        if !focused {
++            self.down = down;
++            self.armed = false;
++            return false;
++        }
++        if !down {
++            self.armed = true;
++        }
++        let pressed = down && !self.down && self.armed;
++        self.down = down;
++        pressed
++    }
++}
++
++pub fn reduced() -> bool {
++    #[cfg(windows)]
++    unsafe {
++        #[link(name = "user32")]
++        unsafe extern "system" {
++            fn SystemParametersInfoW(a: u32, b: u32, c: *mut std::ffi::c_void, d: u32) -> i32;
++        }
++        let mut enabled = 1i32;
++        if SystemParametersInfoW(0x1042, 0, (&mut enabled as *mut i32).cast(), 0) != 0 {
++            return enabled == 0;
++        }
++    }
++    false
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn rapid_reversal_1000_cycles_converges_and_never_keeps_input() {
++        let mut v = Visibility::default();
++        for _ in 0..1000 {
++            v.set(true, false);
++            v.value.advance(0.016);
++            let before = v.value.get();
++            v.set(false, false);
++            assert!((before - v.value.get()).abs() < 0.0001);
++            assert!(!v.interactive());
++            v.value.advance(0.004);
++            v.set(true, false);
++            v.value.advance(1.0);
++            assert_eq!(v.value.get(), 1.0);
++            v.set(false, false);
++            v.value.advance(1.0);
++            assert!(!v.shown());
++            assert_eq!(v.value.get(), 0.0);
++        }
++    }
++    #[test]
++    fn durations_are_frame_rate_independent_and_reduced_motion_settles() {
++        for hz in [30, 60, 144, 240] {
++            let mut v = Visibility::default();
++            v.set(true, false);
++            for _ in 0..hz {
++                v.value.advance(1.0 / hz as f32);
++            }
++            assert_eq!(v.value.get(), 1.0);
++            v.set(false, true);
++            assert!(!v.shown());
++        }
++    }
++    #[test]
++    fn held_keys_and_focus_recovery_do_not_repeat() {
++        let mut e = Edge::default();
++        assert!(!e.sample(false, true));
++        assert!(e.sample(true, true));
++        for _ in 0..100 {
++            assert!(!e.sample(true, true));
++        }
++        assert!(!e.sample(true, false));
++        assert!(!e.sample(true, true));
++        assert!(!e.sample(false, true));
++        assert!(e.sample(true, true));
++    }
++    #[test]
++    fn reduced_motion_interrupts_an_already_active_transition() {
++        let mut v = Visibility::default();
++        v.set(true, false);
++        v.value.advance(0.016);
++        v.set(true, true);
++        assert_eq!(v.value.get(), 1.0);
++        assert!(!v.value.moving());
++    }
++}
+diff --git a/crates/larp-hle/src/settings/argenlarp/layout.rs b/crates/larp-hle/src/settings/argenlarp/layout.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-hle/src/settings/argenlarp/layout.rs
+@@ -0,0 +1,98 @@
++//! Pure geometry shared by paint hit testing. Reference space is 1920 x 1080.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum Hit {
++    Domain(usize),
++    Tab(usize),
++    Row(usize),
++    Previous(usize),
++    Next(usize),
++    Apply,
++    Cancel,
++    Close,
++    Choice(usize),
++    Slider(usize, u16),
++}
++pub fn point(width: i32, height: i32, x: i32, y: i32) -> Option<(f32, f32)> {
++    let k = (width as f32 / 1920.0).min(height as f32 / 1080.0);
++    if k <= 0.0 {
++        return None;
++    }
++    let p = (
++        (x as f32 - (width as f32 - 1920.0 * k) / 2.0) / k,
++        (y as f32 - (height as f32 - 1080.0 * k) / 2.0) / k,
++    );
++    (p.0 >= 0.0 && p.0 <= 1920.0 && p.1 >= 0.0 && p.1 <= 1080.0).then_some(p)
++}
++pub const TAB_X: f32 = 472.0;
++pub const TAB_END: f32 = 1768.0;
++pub fn hit(
++    width: i32,
++    height: i32,
++    x: i32,
++    y: i32,
++    rows: &[(f32, f32)],
++    tab_count: usize,
++    choosing: Option<usize>,
++) -> Option<Hit> {
++    let (x, y) = point(width, height, x, y)?;
++    if (280.0..1300.0).contains(&x) && (20.0..63.0).contains(&y) {
++        return Some(Hit::Domain(((x-280.0)/170.0) as usize));
++    }
++    if y >= 77.0 && y < 112.0 && x >= 76.0 && x < 985.0 && tab_count > 0 {
++        return Some(Hit::Tab(
++            (((x - 76.0) / (985.0-76.0)) * tab_count as f32) as usize,
++        ));
++    }
++    if x >= 1570.0 && y >= 112.0 && y < 150.0 {
++        return Some(Hit::Close);
++    }
++    if x >= 1182.0 && x < 1869.0 && y >= 402.0 && y < 842.0 {
++        if let Some(count) = choosing {
++            let i = ((y - 402.0) / 40.0) as usize;
++            return (i < count).then_some(Hit::Choice(i));
++        }
++    }
++    if y >= 1000.0 && y < 1060.0 {
++        if x >= 1760.0 && x < 1890.0 {
++            return Some(Hit::Close);
++        }
++    }
++    if x >= 33.0 && x < 970.0 {
++        for (i, &(a, b)) in rows.iter().enumerate() {
++            if y >= a + 4.0 && y < b - 4.0 && a >= 266.0 && b <= 866.0 {
++                return Some(
++                    if x >= 600.0 && x <= 890.0 && y >= a + 40.0 && y <= a + 63.0 {
++                        Hit::Slider(
++                            i,
++                            (((x - 600.0) / 280.0).clamp(0.0, 1.0) * 65535.0).round() as u16,
++                        )
++                    } else if x >= 925.0 {
++                        Hit::Next(i)
++                    } else if x >= 550.0 && x < 580.0 {
++                        Hit::Previous(i)
++                    } else {
++                        Hit::Row(i)
++                    },
++                );
++            }
++        }
++    }
++    None
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn widescreen_letterbox_and_rows_are_reversible() {
++        for (w, h) in [(1280, 720), (1920, 1080), (2560, 1080), (1024, 768)] {
++            let k = (w as f32 / 1920.0).min(h as f32 / 1080.0);
++            let x = ((w as f32 - 1920.0 * k) / 2.0 + 600.0 * k) as i32;
++            let y = ((h as f32 - 1080.0 * k) / 2.0 + 300.0 * k) as i32;
++            assert_eq!(
++                hit(w, h, x, y, &[(266.0, 342.0)], 3, None),
++                Some(Hit::Row(0))
++            );
++        }
++        assert!(point(2560, 1080, 1, 100).is_none());
++    }
++}
+diff --git a/crates/larp-hle/src/settings/argenlarp/graphics.rs b/crates/larp-hle/src/settings/argenlarp/graphics.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-hle/src/settings/argenlarp/graphics.rs
+@@ -0,0 +1,118 @@
++//! Atomic UI preferences shared by F10 and named ArgenLARP graphics profiles.
++use std::path::{Path, PathBuf};
++use std::sync::Mutex;
++
++#[derive(Clone, Copy, Default)]
++struct Preferences { notifications: usize, pipelines: usize, generation: usize }
++static PREFS: Mutex<Preferences> = Mutex::new(Preferences { notifications: 0, pipelines: 0, generation: 0 });
++pub const LABELS: [&str; 3] = ["Show runtime notifications", "Show pipeline compilation status", "Show Frame Generation status"];
++pub const CHOICES: [&[&str]; 3] = [&["on", "off"], &["inherit", "off", "on"], &["inherit", "off", "on"]];
++
++fn path(settings: &Path) -> PathBuf { settings.with_file_name("argenlarp-graphics-center.ini") }
++fn text(p: Preferences) -> String {
++    format!("[argenlarp-graphics-center]\nversion=1\nnotifications={}\npipelines={}\ngeneration={}\n", CHOICES[0][p.notifications], CHOICES[1][p.pipelines], CHOICES[2][p.generation])
++}
++fn apply(p: Preferences) {
++    larp_gpu::visibility::set_notifications(p.notifications == 0);
++    larp_gpu::visibility::set_pipeline(p.pipelines as u8);
++    larp_gpu::visibility::set_generation(p.generation as u8);
++}
++fn legacy_resolution_locked(value: Option<&str>) -> bool { value == Some("1") }
++fn parse(text: &str) -> Result<Preferences, &'static str> {
++    let mut p = Preferences::default();
++    let mut version = false;
++    let mut seen = std::collections::HashSet::new();
++    for line in text.lines() {
++        let line = line.trim();
++        if line.is_empty() || line.starts_with([';', '#', '[']) { continue; }
++        let (k,v) = line.split_once('=').ok_or("Invalid preference line")?;
++        let (k,v) = (k.trim(),v.trim());
++        if !seen.insert(k) { return Err("Duplicate preference"); }
++        let (slot, choices) = match k {
++            "version" if v == "1" => { version=true; continue; }
++            "notifications" => (&mut p.notifications, CHOICES[0]),
++            "pipelines" => (&mut p.pipelines, CHOICES[1]),
++            "generation" => (&mut p.generation, CHOICES[2]),
++            _ => return Err("Unsupported graphics preference"),
++        };
++        *slot = choices.iter().position(|c| *c == v).ok_or("Invalid preference value")?;
++    }
++    if !version { return Err("Unsupported graphics preference version"); }
++    Ok(p)
++}
++pub(crate) fn load(settings: &Path) {
++    match std::fs::read_to_string(path(settings)) {
++        Ok(t) => match parse(&t) {
++            Ok(p) => { apply(p); *PREFS.lock().unwrap_or_else(|e|e.into_inner()) = p; }
++            Err(e) => tracing::warn!(error=e, "ArgenLARP graphics preferences preserved but not applied"),
++        },
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
++        Err(e) => tracing::warn!(%e,"ArgenLARP graphics preferences could not be read"),
++    }
++}
++pub fn value(i: usize) -> usize {
++    let p = *PREFS.lock().unwrap_or_else(|e|e.into_inner());
++    [p.notifications,p.pipelines,p.generation][i]
++}
++pub fn change(settings: &Path, i: usize, to: usize) -> Result<(), String> {
++    if i >= CHOICES.len() || to >= CHOICES[i].len() { return Err("Invalid graphics preference".into()); }
++    let destination = path(settings);
++    let previous = super::super::super::read_settings(&destination).map_err(|e|e.to_string())?;
++    let mut p = previous.as_deref().map(parse).transpose().map_err(str::to_owned)?.unwrap_or_default();
++    match i { 0 => p.notifications=to, 1 => p.pipelines=to, _ => p.generation=to }
++    super::super::super::save(&destination,previous.as_deref(),&text(p)).map_err(|e|e.to_string())?;
++    apply(p);
++    *PREFS.lock().unwrap_or_else(|e|e.into_inner()) = p;
++    Ok(())
++}
++
++/// Enumerate this display's real modes. Output changes commit to the existing
++/// launcher sidecar and take effect on the next launch, without ResizeBuffers.
++pub fn next_resolution(settings: &Path) -> Result<String, String> {
++    use windows_sys::Win32::Graphics::Gdi::{DEVMODEW, EnumDisplaySettingsW};
++    if legacy_resolution_locked(std::env::var("ARGENLARP_LEGACY_RESOLUTION").ok().as_deref()) {
++        return Err("Resolution unchanged: reset the legacy launch-resolution override in the ArgenLARP launcher first".into());
++    }
++    let def=larp_game::settings::SETTINGS.iter().find(|s|s.key=="resolution").unwrap();
++    let mut modes=Vec::new();
++    for i in 0..4096 {
++        let mut mode=DEVMODEW{dmSize:size_of::<DEVMODEW>()as u16,..Default::default()};
++        if unsafe{EnumDisplaySettingsW(std::ptr::null(),i,&mut mode)}==0{break;}
++        if let Some(c)=def.choices.iter().find(|c|larp_game::settings::size_of(c.value)==(mode.dmPelsWidth,mode.dmPelsHeight)) {
++            if !modes.contains(&c.text){modes.push(c.text);}
++        }
++    }
++    if modes.is_empty(){return Err("No supported display mode was enumerated".into());}
++    modes.sort_by_key(|t|larp_game::settings::output_choice(t).map(|(w,h)|u64::from(w)*u64::from(h)));
++    let destination=settings.with_file_name("argenlarp-launch-settings.json");
++    let previous=super::super::super::read_settings(&destination).map_err(|e|e.to_string())?;
++    let mut values:std::collections::BTreeMap<String,String>=previous.as_deref().map(serde_json::from_str).transpose().map_err(|e|format!("Existing launch settings are invalid: {e}"))?.unwrap_or_default();
++    let current=values.get("resolution").map(String::as_str);
++    let at=current.and_then(|t|modes.iter().position(|m|*m==t));
++    let chosen=modes[at.map_or(0,|n|(n+1)%modes.len())];
++    values.insert("resolution".into(),chosen.into());
++    let text=serde_json::to_string_pretty(&values).map_err(|e|e.to_string())?;
++    super::super::super::save(&destination,previous.as_deref(),&text).map_err(|e|e.to_string())?;
++    Ok(format!("Saved {chosen}; RESTART REQUIRED. Current renderer remains active."))
++}
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn a_legacy_launch_override_blocks_saving_a_shadowed_resolution() {
++        assert!(super::legacy_resolution_locked(Some("1")));
++        for value in [None, Some("0"), Some("true")] {
++            assert!(!super::legacy_resolution_locked(value));
++        }
++    }
++
++    #[test]
++    fn preferences_validate_before_commit_and_roundtrip_independent_overrides() {
++        let p = super::Preferences{notifications:1,pipelines:2,generation:1};
++        let got=super::parse(&super::text(p)).unwrap();
++        assert_eq!((got.notifications,got.pipelines,got.generation),(1,2,1));
++        assert!(super::parse("version=2\n").is_err());
++        assert!(super::parse("version=1\npipelines=maybe\n").is_err());
++        assert!(super::parse("version=1\npipelines=on\npipelines=off\n").is_err());
++    }
++}
+diff --git a/crates/larp-gpu/src/center.rs b/crates/larp-gpu/src/center.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-gpu/src/center.rs
+@@ -0,0 +1,74 @@
++//! Read-only runtime facts for the ArgenLARP F10 Graphics Center.
++use std::sync::{OnceLock, atomic::{AtomicBool, Ordering::Relaxed}};
++
++pub struct Adapter {
++    pub name: String,
++    pub vendor: u32,
++    pub device: u32,
++    pub driver: Option<u64>,
++}
++static ADAPTER: OnceLock<Adapter> = OnceLock::new();
++static SCOPE: OnceLock<Option<String>> = OnceLock::new();
++static OPEN: AtomicBool = AtomicBool::new(false);
++pub fn set_open(open: bool) { OPEN.store(open, Relaxed); }
++pub fn is_open() -> bool { OPEN.load(Relaxed) }
++pub fn adapter() -> Option<&'static Adapter> { ADAPTER.get() }
++pub fn set_adapter(name: &str, vendor: u32, device: u32, driver: Option<u64>) {
++    let _ = ADAPTER.set(Adapter { name: name.into(), vendor, device, driver });
++}
++pub fn native_blob_scope() -> Option<&'static str> {
++    SCOPE.get_or_init(|| {
++        let a = adapter()?;
++        Some(format!("blobs-argenlarp-windows-v1-{:04x}-{:04x}-{:016x}", a.vendor, a.device, a.driver?))
++    }).as_deref()
++}
++pub fn architecture(vendor: u32, device: u32, name: &str) -> &'static str {
++    if vendor == 0x10de {
++        if name.contains("RTX 50") { "NVIDIA Blackwell" }
++        else if name.contains("RTX 40") { "NVIDIA Ada" }
++        else if name.contains("RTX 30") { "NVIDIA Ampere" }
++        else { "NVIDIA; architecture not identified" }
++    } else if vendor == 0x1002 {
++        if larp_shader::emit::rdna2_device(device) { "AMD RDNA 2 (experimental)" }
++        else if name.contains("RX 9") { "AMD RDNA 4 (experimental; name match)" }
++        else if name.contains("RX 7") { "AMD RDNA 3 (experimental; name match)" }
++        else { "AMD; architecture unverified" }
++    } else { "UNVERIFIED vendor" }
++}
++pub fn rows() -> Vec<(String, String)> {
++    let mut rows = Vec::new();
++    if let Some(a) = adapter() {
++        rows.push(("GPU".into(), a.name.clone()));
++        rows.push(("Architecture".into(), architecture(a.vendor, a.device, &a.name).into()));
++        rows.push(("Driver identity".into(), a.driver.map_or("Unavailable".into(), |v| format!("{:04x}.{:04x}.{:04x}.{:04x}", v >> 48, v >> 32 & 65535, v >> 16 & 65535, v & 65535))));
++    }
++    if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
++        rows.push(("VRAM used / DXGI budget".into(), format!("{} / {} MiB", g[0][1] >> 20, g[0][0] >> 20)));
++    }
++    if let Some([rw,rh,ow,oh]) = crate::dlss::dispatch_sizes() {
++        rows.push(("Internal / output resolution".into(), format!("{rw}x{rh} / {ow}x{oh}")));
++    }
++    rows.push(("Upscaler status".into(), crate::dlss::status()));
++    rows.push(("Frame Generation status".into(), match crate::dlssfg::status() { s if s.is_empty() => "OFF".into(), s => s }));
++    let [made,loaded,making,waiting] = crate::pipeline::host_counts();
++    rows.push(("Pipelines made / loaded".into(), format!("{made} / {loaded}")));
++    rows.push(("Preparation pending".into(), format!("{waiting} pending; {making} executing")));
++    rows.push(("Preparation complete".into(), if waiting == 0 && !crate::pipeline::holding_input() { "YES" } else { "NO" }.into()));
++    let (hits,misses) = crate::shader_cache::stats();
++    rows.push(("Shader translations reused / missed".into(), format!("{hits} / {misses}")));
++    rows.push(("Process RAM".into(), format!("{} MiB", crate::host::private_resident() >> 20)));
++    rows.extend(crate::overlay::perf::center_summary());
++    rows.push(("Generated/display FPS".into(), "Measured by F9 when the presenter reports a count; never inferred from multiplier".into()));
++    rows.push(("FG latency".into(), "Unavailable: no calibrated end-to-end latency source".into()));
++    rows
++}
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn vendors_never_share_architecture_defaults() {
++        assert_eq!(super::architecture(0x10de, 0x2d04, "NVIDIA GeForce RTX 5060 Ti"), "NVIDIA Blackwell");
++        assert_eq!(super::architecture(0x8086, 0, "Intel Arc"), "UNVERIFIED vendor");
++        assert!(super::architecture(0x1002, 0xffff, "Unknown").contains("unverified"));
++    }
++}
+diff --git a/crates/larp-gpu/src/visibility.rs b/crates/larp-gpu/src/visibility.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-gpu/src/visibility.rs
+@@ -0,0 +1,27 @@
++//! Informational UI policy, independent of renderer and pipeline scheduling.
++use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
++
++static NOTIFICATIONS: AtomicBool = AtomicBool::new(true);
++// 0 inherits master, 1 explicitly hides, 2 explicitly shows.
++static PIPELINES: AtomicU8 = AtomicU8::new(0);
++static GENERATION: AtomicU8 = AtomicU8::new(0);
++
++pub fn notifications() -> bool { NOTIFICATIONS.load(Relaxed) }
++pub fn set_notifications(on: bool) { NOTIFICATIONS.store(on, Relaxed); }
++pub fn set_pipeline(mode: u8) { PIPELINES.store(mode.min(2), Relaxed); }
++pub fn set_generation(mode: u8) { GENERATION.store(mode.min(2), Relaxed); }
++pub fn resolve(master: bool, mode: u8) -> bool { match mode { 1 => false, 2 => true, _ => master } }
++pub fn pipelines() -> bool { resolve(notifications(), PIPELINES.load(Relaxed)) }
++pub fn generation() -> bool { resolve(notifications(), GENERATION.load(Relaxed)) }
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn explicit_controls_override_master_independently() {
++        for master in [false, true] {
++            assert_eq!(super::resolve(master, 0), master);
++            assert!(!super::resolve(master, 1));
++            assert!(super::resolve(master, 2));
++        }
++    }
++}
+diff --git a/crates/larp-gpu/src/scope.rs b/crates/larp-gpu/src/scope.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-gpu/src/scope.rs
+@@ -0,0 +1,133 @@
++//! Native Windows pipeline-cache scope: adapter instance, driver and PIX mode.
++//! Missing identity stays memory-only; never use a model-name fallback.
++use std::sync::{Mutex, OnceLock};
++use windows::{
++    core::Interface,
++    Win32::{
++        Devices::Display::{
++            DisplayConfigGetDeviceInfo, DISPLAYCONFIG_ADAPTER_NAME,
++            DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
++        },
++        Graphics::Dxgi::{
++            IDXGIAdapter1, IDXGIAdapter3, IDXGIDevice, DXGI_ADAPTER_DESC1,
++            DXGI_ADAPTER_FLAG_REMOTE, DXGI_ADAPTER_FLAG_SOFTWARE,
++        },
++    },
++};
++
++static NAME: OnceLock<Option<String>> = OnceLock::new();
++static MEMORY: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
++#[cfg(test)]
++use std::sync::atomic::{AtomicBool, Ordering};
++#[cfg(test)]
++static TEST_IDENTITY: AtomicBool = AtomicBool::new(false);
++
++fn name_for(desc: &DXGI_ADAPTER_DESC1, instance: &[u16], driver: u64, pix: bool) -> Option<String> {
++    if desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 | DXGI_ADAPTER_FLAG_REMOTE.0) as u32 != 0
++        || desc.VendorId == 0
++        || desc.DeviceId == 0
++        || driver == 0
++    {
++        return None;
++    }
++    // A display path, not the model name or per-boot LUID, distinguishes
++    // identical adapters. Without it this process must not use a disk scope.
++    let end = instance.iter().position(|unit| *unit == 0).filter(|end| *end > 0)?;
++    let mut hash = blake3::Hasher::new();
++    for id in [desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision] {
++        hash.update(&id.to_le_bytes());
++    }
++    for unit in &instance[..end] {
++        let unit = u8::try_from(*unit).map_or(*unit, |ascii| u16::from(ascii.to_ascii_lowercase()));
++        hash.update(&unit.to_le_bytes());
++    }
++    Some(format!("blobs-windows-v1-{}-{driver:016x}-{}", hash.finalize(), if pix { "pix" } else { "plain" }))
++}
++
++pub fn name() -> Option<&'static str> {
++    #[cfg(test)]
++    if TEST_IDENTITY.load(Ordering::Acquire) {
++        return Some("blobs-windows-test-fixture");
++    }
++    NAME.get().and_then(|scope| scope.as_deref())
++}
++
++pub fn initialize(adapter: &IDXGIAdapter1) {
++    let scope = adapter.cast::<IDXGIAdapter3>().ok().and_then(|adapter| unsafe {
++        let desc = adapter.GetDesc1().ok()?;
++        let mut name = DISPLAYCONFIG_ADAPTER_NAME {
++            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
++                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
++                size: std::mem::size_of::<DISPLAYCONFIG_ADAPTER_NAME>() as u32,
++                adapterId: desc.AdapterLuid,
++                id: 0,
++            },
++            ..Default::default()
++        };
++        if DisplayConfigGetDeviceInfo((&raw mut name).cast()) != 0 {
++            return None;
++        }
++        let driver = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).ok()? as u64;
++        name_for(&desc, name.adapterDevicePath.as_slice(), driver, crate::pix::capturing())
++    });
++    let _ = NAME.set(scope);
++}
++
++// Missing native identity retains bounded per-process data only; disk stays untouched.
++pub fn memory_get(key: &str) -> Option<Vec<u8>> {
++    MEMORY.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|r| r.0 == key).map(|r| r.1.clone())
++}
++
++pub fn memory_put(key: &str, bytes: &[u8]) {
++    let mut memory = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
++    let used: usize = memory.iter().map(|r| r.1.len()).sum();
++    if bytes.len() <= 16 * 1024 * 1024
++        && used + bytes.len() <= 64 * 1024 * 1024
++        && !memory.iter().any(|r| r.0 == key)
++    {
++        memory.push((key.into(), bytes.into()));
++    }
++}
++
++#[cfg(test)]
++pub fn test_identity() {
++    TEST_IDENTITY.store(true, Ordering::Release);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn desc() -> DXGI_ADAPTER_DESC1 {
++        DXGI_ADAPTER_DESC1 { VendorId: 0x10de, DeviceId: 0x2d04, SubSysId: 3, Revision: 1, ..Default::default() }
++    }
++
++    #[test]
++    fn native_disk_scope_preserves_adapter_driver_and_pix_identity() {
++        let d = desc();
++        let base = name_for(&d, &[65, 0], 7, false).unwrap();
++        assert_eq!(base, name_for(&d, &[65, 0], 7, false).unwrap());
++        assert_ne!(base, name_for(&d, &[66, 0], 7, false).unwrap());
++        assert_ne!(base, name_for(&d, &[65, 0], 8, false).unwrap());
++        assert_ne!(base, name_for(&d, &[65, 0], 7, true).unwrap());
++        assert_eq!(base, name_for(&d, &[97, 0], 7, false).unwrap());
++        assert!(name_for(&d, &[0], 7, false).is_none());
++        assert!(name_for(&d, &[65], 7, false).is_none());
++        assert!(name_for(&d, &[65, 0], 0, false).is_none());
++        assert!(base.starts_with("blobs-windows-v1-"));
++    }
++
++    #[test]
++    fn legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory() {
++        let scratch = std::env::temp_dir().join(format!("argenlarp-native-scope-{}", std::process::id()));
++        std::fs::create_dir_all(scratch.join("blobs")).unwrap();
++        std::fs::write(scratch.join("blobs/legacy"), b"legacy").unwrap();
++        assert!(name_for(&desc(), &[0], 7, false).is_none());
++        let scope = name_for(&desc(), &[65, 0], 7, false).unwrap();
++        assert!(!scratch.join(scope).join("legacy").exists());
++        memory_put("scope-test", b"same-process");
++        assert_eq!(memory_get("scope-test").unwrap(), b"same-process");
++        assert_eq!(std::fs::read(scratch.join("blobs/legacy")).unwrap(), b"legacy");
++        let _ = std::fs::remove_dir_all(scratch);
++    }
++}
+diff --git a/crates/larp-gpu/src/measurement.rs b/crates/larp-gpu/src/measurement.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-gpu/src/measurement.rs
+@@ -0,0 +1,29 @@
++//! Bounded source-frame recorder. Disabled: one initialized pointer check, no IO.
++use std::{path::Path, sync::{OnceLock, Mutex, mpsc::{SyncSender,sync_channel}}, time::Instant};
++struct Recorder { began: Instant, last: Mutex<Option<Instant>>, send: SyncSender<(u128,f64,u64)> }
++static RECORDER: OnceLock<Recorder> = OnceLock::new();
++static PRESENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++pub fn enable(directory:&Path)->std::io::Result<()> {
++    use std::io::Write;
++    std::fs::create_dir(directory)?;
++    let mut file=std::io::BufWriter::new(std::fs::File::create_new(directory.join("source-frames.csv"))?);
++    writeln!(file,"elapsed_ns,native_frame_ms,presented_count")?;file.flush()?;
++    let (send,recv)=sync_channel::<(u128,f64,u64)>(8192);
++    std::thread::Builder::new().name("argenlarp-frame-capture".into()).spawn(move||{
++        let mut n=0;
++        for (at,ms,presents) in recv {if writeln!(file,"{at},{ms:.6},{presents}").is_err(){break;}n+=1;if n%60==0{let _=file.flush();}}
++        let _=file.flush();
++    })?;
++    RECORDER.set(Recorder{began:Instant::now(),last:Mutex::new(None),send}).map_err(|_|std::io::Error::other("Capture already initialized"))
++}
++pub fn presented(n:u64){PRESENTS.fetch_add(n,std::sync::atomic::Ordering::Relaxed);}
++pub fn frame(){
++    let Some(r)=RECORDER.get()else{return;};
++    let now=Instant::now();let before=r.last.lock().unwrap_or_else(|e|e.into_inner()).replace(now);
++    if let Some(before)=before {
++        if r.send.try_send((now.duration_since(r.began).as_nanos(),now.duration_since(before).as_secs_f64()*1000.0,PRESENTS.load(std::sync::atomic::Ordering::Relaxed))).is_err(){
++            static WARNED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
++            if !WARNED.swap(true,std::sync::atomic::Ordering::Relaxed){tracing::warn!("ArgenLARP frame capture incomplete: writer queue overflow; benchmark invalid");}
++        }
++    }
++}
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -210,6 +210,12 @@
+ version = "1.70.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
++
++[[package]]
++name = "itoa"
++version = "1.0.19"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+ 
+ [[package]]
+ name = "larp"
+@@ -301,6 +307,7 @@
+  "larp-pe",
+  "larp-tracy",
+  "opus-pure",
++ "serde_json",
+  "tracing",
+  "windows",
+  "windows-sys",
+@@ -546,6 +553,48 @@
+ version = "1.0.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
++
++[[package]]
++name = "serde"
++version = "1.0.230"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
++dependencies = [
++ "serde_core",
++]
++
++[[package]]
++name = "serde_core"
++version = "1.0.230"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
++dependencies = [
++ "serde_derive",
++]
++
++[[package]]
++name = "serde_derive"
++version = "1.0.230"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 3.0.10",
++]
++
++[[package]]
++name = "serde_json"
++version = "1.0.157"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
++dependencies = [
++ "itoa",
++ "memchr",
++ "serde",
++ "serde_core",
++ "zmij",
++]
+ 
+ [[package]]
+ name = "sharded-slab"
+@@ -933,3 +982,9 @@
+ version = "0.6.8"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
++
++[[package]]
++name = "zmij"
++version = "1.0.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -97,6 +97,10 @@
+ mod loopreport;
+ pub mod object;
+ pub mod overlay;
++pub mod center;
++pub mod visibility;
++mod scope;
++pub mod measurement;
+ mod perf_flags;
+ pub mod pipeline;
+ mod primitive;
+diff --git a/crates/larp-gpu/src/dlss.rs b/crates/larp-gpu/src/dlss.rs
+--- a/crates/larp-gpu/src/dlss.rs
++++ b/crates/larp-gpu/src/dlss.rs
+@@ -98,7 +98,7 @@
+ const GRID: i32 = 16;
+ 
+ /// Whether `upscaler` can answer in this run.
+-fn ready(upscaler: u32) -> bool {
++pub fn ready(upscaler: u32) -> bool {
+     match upscaler {
+         DLSS => NGX.get().is_some(),
+         FSR => crate::fsr::ready(),
+@@ -995,7 +995,7 @@
+     [48, 32, 16, 0].map(|shift| ((bits >> shift) & 0xffff) as u32)
+ }
+ 
+-pub(crate) fn dispatch_sizes() -> Option<[u32; 4]> {
++pub fn dispatch_sizes() -> Option<[u32; 4]> {
+     let bits = SIZES.load(Relaxed);
+     (bits != 0).then(|| unpack_sizes(bits))
+ }
+diff --git a/crates/larp-hle/src/modules/gameinput/ps5_trigger.rs b/crates/larp-hle/src/modules/gameinput/ps5_trigger.rs
+--- a/crates/larp-hle/src/modules/gameinput/ps5_trigger.rs
++++ b/crates/larp-hle/src/modules/gameinput/ps5_trigger.rs
+@@ -300,7 +300,7 @@
+         assert_eq!(u16::from_le_bytes([f[1], f[2]]), 0b11_1110_0000);
+         assert_eq!(
+             u32::from_le_bytes(f[3..7].try_into().unwrap()),
+-            (5..10).map(|z| 2u32 << (3 * z)).sum()
++            (5..10).map(|z| 2u32 << (3 * z)).sum::<u32>()
+         );
+         // Per zone, as the title's multi-position effects send it.
+         let m = encode(Trigger::MultiFeedback([0, 0, 0, 0, 0, 0, 2, 3, 2, 2]));
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -177,7 +177,7 @@
+ 
+ /// The most frames `generator` can generate to one of the title's, or why
+ /// it cannot in this run.
+-fn offered_by(generator: Generator) -> Result<u32, String> {
++pub fn offered_by(generator: Generator) -> Result<u32, String> {
+     if let Some(why) = GAVE_UP[generator.index()].get() {
+         return Err(format!("given up for the rest of the run: {why}"));
+     }
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -2159,6 +2159,9 @@
+         let shadow_od = crate::shader_replace::needs_shadow_od(desc.VendorId, on_wine(), name, || {
+             selected.CheckInterfaceSupport(&IDXGIDevice::IID).ok().map(|v| v as u64)
+         });
++        crate::center::set_adapter(name, desc.VendorId, desc.DeviceId,
++             selected.CheckInterfaceSupport(&IDXGIDevice::IID).ok().map(|v| v as u64));
++        crate::scope::initialize(&selected);
+         tracing::info!(
+             name,
+             vendor = format_args!("{:#06x}", desc.VendorId),
+@@ -15042,6 +15045,7 @@
+         }
+         self.plots.frame();
+         crate::list::thin_frame(now);
++        crate::measurement::frame();
+         crate::overlay::perf::frame();
+         crate::cardzones::frame();
+         let elapsed = self.since.elapsed();
+diff --git a/crates/larp-gpu/src/pipeline/make.rs b/crates/larp-gpu/src/pipeline/make.rs
+--- a/crates/larp-gpu/src/pipeline/make.rs
++++ b/crates/larp-gpu/src/pipeline/make.rs
+@@ -1619,7 +1619,7 @@
+             } else {
+                 empty_since = None;
+             }
+-            let visible = !hide_banner && (hold || (!startup_only && of >= SHOWN_FROM));
++            let visible = crate::visibility::pipelines() && !hide_banner && (hold || (!startup_only && of >= SHOWN_FROM));
+             if visible && shown != Some((made, of)) {
+                 shown = Some((made, of));
+                 crate::overlay::show_at_top(progress_panel(made, of));
+diff --git a/crates/larp-gpu/src/overlay/perf.rs b/crates/larp-gpu/src/overlay/perf.rs
+--- a/crates/larp-gpu/src/overlay/perf.rs
++++ b/crates/larp-gpu/src/overlay/perf.rs
+@@ -88,12 +88,14 @@
+ /// A swap chain present was made.
+ pub(crate) fn presented() {
+     PRESENTS.fetch_add(1, Ordering::Relaxed);
++    crate::measurement::presented(1);
+ }
+ 
+ /// Frames shown by a present beyond the one it was given: those Streamline's
+ /// frame generation adds to it.
+ pub(crate) fn presented_more(n: u64) {
+     PRESENTS.fetch_add(n, Ordering::Relaxed);
++    crate::measurement::presented(n);
+ }
+ 
+ /// The frame line's figures of its last second, as f32 bits (NaN before
+@@ -404,6 +406,17 @@
+         }
+     }
+ 
++    pub(super) fn summary(s:&Sampler)->Vec<(String,String)> {
++        let mut count=0;let mut total=0.0;
++        for ms in s.minute.iter().rev(){if total>=1000.0{break;}total+=ms;count+=1;}
++        let mut rows=Vec::new();
++        if count>0 {rows.push(("Native rendered FPS / frame time".into(),format!("{:.1} / {:.2} ms",count as f32*1000.0/total,total/count as f32)));}
++        if let Some([one,tenth,longest])=super::frame_lows(s.minute.iter().copied()) {
++            rows.push(("1% low / 0.1% low".into(),format!("{:.1} / {:.1} FPS",1000.0/one,1000.0/tenth)));
++            rows.push(("Longest source frame".into(),format!("{longest:.2} ms")));
++        }
++        rows
++    }
+     static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
+ 
+     pub(super) fn lock() -> MutexGuard<'static, Option<Sampler>> {
+@@ -536,12 +549,12 @@
+     /// One of the title's frames reached the host's present (on either
+     /// path).
+     pub(crate) fn frame() {
+-        if Size::of(toggles()) == Size::Off {
++        if Size::of(toggles()) == Size::Off && !crate::center::is_open() {
+             return;
+         }
+         let mut held = lock();
+         let t = TOGGLES.load(Ordering::Acquire);
+-        if Size::of(t) == Size::Off {
++        if Size::of(t) == Size::Off && !crate::center::is_open() {
+             return;
+         }
+         let now = Instant::now();
+@@ -570,6 +583,7 @@
+         if s.presents.len() > PRESENT_SAMPLES {
+             s.presents.pop_front();
+         }
++        if Size::of(t) == Size::Off { return; }
+         if start_worker() {
+             stage(s);
+         } else {
+@@ -733,7 +747,7 @@
+                 let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
+                 let mut after = rate.chars().count() as u16 * 2 + 1;
+                 head.push(span(0, rate, Tone::Heading));
+-                if let Some(shown) = shown {
++                if let Some(shown) = shown.filter(|_| crate::visibility::generation()) {
+                     let shown = format!("({shown:.0})");
+                     let width = shown.chars().count() as u16;
+                     head.push(span(after, shown, Tone::Rgb(super::super::ok_rgb())));
+@@ -950,3 +964,9 @@
+         }
+     }
+ }
++
++pub fn center_summary() -> Vec<(String,String)> {
++    let held=sampler::lock();
++    let Some(s)=held.as_ref() else { return vec![("Native frame statistics".into(),"Collecting while F10 or F9 is open".into())]; };
++    sampler::summary(s)
++}
+diff --git a/crates/larp-gpu/src/pipeline/blobs.rs b/crates/larp-gpu/src/pipeline/blobs.rs
+--- a/crates/larp-gpu/src/pipeline/blobs.rs
++++ b/crates/larp-gpu/src/pipeline/blobs.rs
+@@ -78,15 +78,16 @@
+ fn entries() -> Option<&'static Path> {
+     static ENTRIES: OnceLock<PathBuf> = OnceLock::new();
+     let dir = DIR.get()?;
++    if !crate::host::on_wine() && crate::scope::name().is_none() { return None; }
+     Some(
+         ENTRIES
+             .get_or_init(|| {
+                 if crate::pix::capturing() {
+-                    dir.join("blobs-pix")
++                    dir.join(if crate::host::on_wine() { "blobs-pix" } else { crate::scope::name().expect("scope checked before initialization") })
+                 } else if let Some(host) = vkd3d_host() {
+                     dir.join(format!("blobs-{host}"))
+                 } else {
+-                    dir.join("blobs")
++                    dir.join(crate::scope::name().expect("scope checked before initialization"))
+                 }
+             })
+             .as_path(),
+@@ -518,7 +519,7 @@
+     if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
+         return Found::Blob(blob.clone());
+     }
+-    let Some(dir) = entries() else { return Found::Absent };
++    let Some(dir) = entries() else { return crate::scope::memory_get(name).map_or(Found::Absent, |b| Found::Blob(Arc::from(b))); };
+     let _zone = larp_tracy::zone!("pipeline blob: read");
+     let began = Instant::now();
+     let bytes = std::fs::read(path_of(dir, name));
+@@ -937,6 +938,7 @@
+ /// room in this thread's patience ([`room_patience`]: a worker's
+ /// [`ROOM_PATIENCE`], none for a title thread) is not kept.
+ fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
++    if !crate::host::on_wine() && crate::scope::name().is_none() { crate::scope::memory_put(name, &blob); return; }
+     let len = blob.len() as u64;
+     let cap = queue_cap(crate::host::available_commit_headroom());
+     let patience = room_patience();
+@@ -1264,7 +1266,7 @@
+         let root = std::env::temp_dir().join(format!("larp-blob-writers-{}", std::process::id()));
+         std::fs::create_dir(&root)?;
+         use_pipeline_cache(root.clone());
+-        let dir = entries().expect("pipeline cache has an entries directory");
++        let dir = { crate::scope::test_identity(); entries().expect("pipeline cache has an entries directory") };
+         assert!(dir.starts_with(&root));
+ 
+         let keys: Vec<_> = (0..32).map(|i| format!("{i:032x}")).collect();
+diff --git a/crates/larp-gpu/src/pipeline/host.rs b/crates/larp-gpu/src/pipeline/host.rs
+--- a/crates/larp-gpu/src/pipeline/host.rs
++++ b/crates/larp-gpu/src/pipeline/host.rs
+@@ -2055,7 +2055,17 @@
+         let mut blob: Option<ID3DBlob> = None;
+         let mut error: Option<ID3DBlob> = None;
+         // SAFETY: live stack description with valid pointers.
+-        let res = unsafe { D3D12SerializeVersionedRootSignature(&desc, &mut blob, Some(&mut error)) };
++        let res = if let Ok(path)=std::env::var("ARGENLARP_TEST_AGILITY") {
++            use windows::core::{Interface,PCSTR};
++            let path=std::ffi::CString::new(path).unwrap();
++            unsafe {
++                let mut sdk:Option<ID3D12SDKConfiguration1>=None;
++                D3D12GetInterface(&CLSID_D3D12SDKConfiguration,&mut sdk).unwrap();
++                let factory:ID3D12DeviceFactory=sdk.unwrap().CreateDeviceFactory(620,PCSTR(path.as_ptr().cast())).unwrap();
++                let config:ID3D12DeviceConfiguration=factory.cast().unwrap();
++                config.SerializeVersionedRootSignature(&desc,&mut blob,Some(&mut error))
++            }
++        } else { unsafe { D3D12SerializeVersionedRootSignature(&desc, &mut blob, Some(&mut error)) } };
+         assert!(res.is_ok(), "root signature serialization failed: {res:?}");
+         assert!(blob.is_some());
+     }

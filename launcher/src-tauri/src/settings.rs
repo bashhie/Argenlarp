@@ -220,11 +220,12 @@ pub fn load(path: &Path) -> Result<Values> {
         Ok(bytes) => {
             let launch: Values = serde_json::from_slice(&bytes)?;
             for (key, value) in launch {
-                ensure!(
-                    SETTINGS.iter().any(|s| s.key == key && s.at_launch()),
-                    "Unknown launcher-side VODKA option: {key}"
-                );
-                values.insert(key, value);
+                let def = SETTINGS.iter().find(|s| s.key == key && s.at_launch())
+                    .with_context(|| format!("Unknown launcher-side VODKA option: {key}"))?;
+                let canonical = parse_value(def, &value)
+                    .with_context(|| format!("Invalid launcher-side value for {key}: {value}"))?;
+                if canonical == DEFAULT { values.remove(&key); }
+                else { values.insert(key, canonical.into()); }
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -483,6 +484,18 @@ pub fn save_checked(path: &Path, changes: &Values, revision: &str) -> Result<Sna
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_resolution_sidecar_is_rejected_without_rewriting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.ini");
+        let sidecar = p.with_file_name("argenlarp-launch-settings.json");
+        let bad = br#"{"resolution":"0x0"}"#;
+        fs::write(&sidecar, bad).unwrap();
+        assert!(load(&p).is_err());
+        assert_eq!(fs::read(&sidecar).unwrap(), bad);
+        fs::write(&sidecar, br#"{"resolution":"720p"}"#).unwrap();
+        assert_eq!(load(&p).unwrap()["resolution"], "1280x720");
+    }
     #[test]
     fn retained_legacy_language_maps_to_native_locale_without_rewriting_settings() {
         let dir = tempfile::tempdir().unwrap();

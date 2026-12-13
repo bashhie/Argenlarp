@@ -1,0 +1,131 @@
+{
+  "whiskey": {
+    "status": "TESTED",
+    "archive_sha256": "80a87ff5ef1868e1f154db9069e0e837df700b088ac5d5aa3314fd1fdd717dcf",
+    "files": 997,
+    "archive_bytes": 11601591
+  },
+  "comparisons": {
+    "Whiskey": {
+      "VODKA identical": 840,
+      "Whiskey delta": 157
+    },
+    "Aexis": {
+      "VODKA identical": 881,
+      "Aexis delta": 53,
+      "Whiskey identical": 99
+    }
+  },
+  "shader_sources": 108,
+  "changed_shader_sources": 4,
+  "pinned_vodka_commit": "ad61e45734ef790fe2de3f16e425eb566e48fc2d",
+  "pinned_aexis_commit": "3f886ef1a119fc8a43355193062f97bbbef96618",
+  "license_sha256": {
+    "Whiskey": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809",
+    "VODKA": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809",
+    "Aexis": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809"
+  },
+  "aexis_total_text_lines": 1133772,
+  "largest_aexis_files": [
+    {
+      "path": "shaders/replace/ffd9788ba9fec033.compute.hlsl",
+      "bytes": 3124289,
+      "lines": 40324
+    },
+    {
+      "path": "shaders/replace/1250dc0656b3c091.compute.hlsl",
+      "bytes": 2984348,
+      "lines": 38872
+    },
+    {
+      "path": "shaders/replace/fb515ca95d694c18.compute.hlsl",
+      "bytes": 2858109,
+      "lines": 37483
+    },
+    {
+      "path": "shaders/replace/7ec122fc9eedf367.compute.hlsl",
+      "bytes": 2236272,
+      "lines": 28378
+    },
+    {
+      "path": "shaders/replace/a41f0b553a07e79d.compute.hlsl",
+      "bytes": 2118928,
+      "lines": 26892
+    },
+    {
+      "path": "shaders/replace/813783478ebb80e6.compute.hlsl",
+      "bytes": 1972072,
+      "lines": 25287
+    },
+    {
+      "path": "shaders/replace/534b3645dd344ab2.compute.hlsl",
+      "bytes": 1879607,
+      "lines": 24378
+    },
+    {
+      "path": "shaders/replace/693d1d787d4a22eb.compute.hlsl",
+      "bytes": 1766049,
+      "lines": 23023
+    },
+    {
+      "path": "shaders/replace/221925bf9ed4e06e.compute.hlsl",
+      "bytes": 1745282,
+      "lines": 21907
+    },
+    {
+      "path": "crates/larp-shader/src/emit/bitcode/opt.rs",
+      "bytes": 918874,
+      "lines": 21146
+    },
+    {
+      "path": "crates/larp-shader/src/emit/lower.rs",
+      "bytes": 878411,
+      "lines": 19367
+    },
+    {
+      "path": "crates/larp-gpu/src/host.rs",
+      "bytes": 889962,
+      "lines": 19123
+    },
+    {
+      "path": "shaders/replace/22f3f0f74693bff9.compute.hlsl",
+      "bytes": 1309284,
+      "lines": 16823
+    },
+    {
+      "path": "shaders/replace/c2d3fdeffa839418.compute.hlsl",
+      "bytes": 1144984,
+      "lines": 16528
+    },
+    {
+      "path": "shaders/replace/43ce3255529b200a.compute.hlsl",
+      "bytes": 1067864,
+      "lines": 15564
+    },
+    {
+      "path": "shaders/replace/e9c39e7efe3c508d.compute.hlsl",
+      "bytes": 1007835,
+      "lines": 14818
+    },
+    {
+      "path": "shaders/replace/d50c03da6d935d87.compute.hlsl",
+      "bytes": 973763,
+      "lines": 13744
+    },
+    {
+      "path": "shaders/replace/a96bb7e19625fc8d.compute.hlsl",
+      "bytes": 901663,
+      "lines": 12747
+    },
+    {
+      "path": "shaders/replace/f656e96a62bb116b.compute.hlsl",
+      "bytes": 865341,
+      "lines": 12082
+    },
+    {
+      "path": "shaders/replace/6d7fe7745ab9c6d8.compute.hlsl",
+      "bytes": 965329,
+      "lines": 11999
+    }
+  ]
+}

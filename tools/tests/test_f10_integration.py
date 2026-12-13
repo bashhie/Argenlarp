@@ -24,9 +24,18 @@ class IntegrationTests(unittest.TestCase):
             section = patch.split(f"diff --git a/{name} b/{name}\n", 1)[1].split("diff --git ", 1)[0]
             content = "".join(line[1:] for line in section.splitlines(keepends=True)
                               if line.startswith("+") and not line.startswith("+++"))
-            original = (directory / Path(name).name).read_text(encoding="utf-8")
-            self.assertEqual(content, original, name)
+            # This is the archived V2 patch. Current painters evolve in the
+            # 0.7 foundation + candidate chain, not in this historical artifact.
             self.assertEqual(hashlib.sha256(content.encode()).hexdigest(), record["source_files"][name])
+
+    def test_current_foundation_and_candidate_patches_are_hash_bound(self):
+        base = ROOT / "argenlarp-integration"
+        foundation = json.loads((base / "vodka07/provenance.json").read_text())
+        candidate = json.loads((base / "whiskey/provenance.json").read_text())
+        for folder, name, record in [("vodka07", "runtime.patch", foundation), ("whiskey", "candidate.patch", candidate)]:
+            self.assertEqual(hashlib.sha256((base / folder / name).read_bytes()).hexdigest(), record["patch_sha256"])
+        self.assertEqual(candidate["foundation_patch_sha256"], foundation["patch_sha256"])
+        self.assertEqual(candidate["upstream_commit"], foundation["upstream_commit"])
 
     def test_missing_integration_anchor_is_an_error(self):
         with self.assertRaisesRegex(AssertionError, "anchor missing"):

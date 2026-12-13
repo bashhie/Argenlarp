@@ -250,6 +250,18 @@ fn apply(
             "Duplicate runtime destination"
         );
     }
+    // Staged new files already occupy their bytes. Reserve the exact size of
+    // originals that this transaction will copy before changing any target.
+    let backup_bytes = replacements.iter().try_fold(0u64, |sum, replacement| -> Result<u64> {
+        let path = target(root, &replacement.relative)?;
+        let size = match fs::metadata(path) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error.into()),
+        };
+        sum.checked_add(size).context("Runtime backup size overflow")
+    })?;
+    crate::disk_space::preflight(root, backup_bytes)?;
     let backups = backup_root(root)?;
     fs::create_dir_all(&backups)?;
     let pending = tempfile::Builder::new()

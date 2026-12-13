@@ -1,4 +1,4 @@
-//! ArgenLARP launcher boundary for the VODKA v0.5.4-derived F10 runtime.
+//! ArgenLARP launcher boundary for the VODKA v0.7.0-derived F10 runtime.
 use crate::{config::Config, process::Kind, settings};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -138,21 +138,20 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
             plan.arguments = vec![
                 "prepare-shaders".into(),
                 p.game_dir.as_os_str().into(),
-                "--pipelines".into(),
-                "--jobs".into(),
-                "4".into(),
+                "--prepare-mode".into(),
+                o.preparation_mode.as_str().into(),
             ];
         }
         Kind::Inspect => plan.arguments.push("config".into()),
         Kind::Play => {
             if o.collect_telemetry {
-                plan.note("collectTelemetry", "IMPLEMENTED", "Source-frame CSV capture will use a new session folder under the launcher's profiles directory. GPU timestamp profiling stays off.", false);
+                plan.note("collectTelemetry", "IMPLEMENTED", "Source-frame intervals are written by a bounded background recorder. Native FPS remains separate from observed presents. GPU timestamp profiling is unavailable in this build.", false);
             }
             if o.recording_mode != "default" {
                 plan.env("LARP_DEFER_LISTS", if o.recording_mode == "deferred" { "1" } else { "0" });
             }
             if o.fg_backend != "default" {
-                plan.note("fgBackend", "BLOCKED", "VODKA v0.5.4 selects its own frame-generation backend. Clear the legacy ArgenLARP NGX/Streamline override.", true);
+                plan.note("fgBackend", "BLOCKED", "VODKA v0.7.0 selects its own frame-generation backend. Clear the legacy ArgenLARP NGX/Streamline override.", true);
             }
             apply_profile(&o.profile, &mut plan);
             plan.arguments = vec![
@@ -235,6 +234,7 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
                 .get("resolution")
                 .is_some_and(|v| v != "default")
             {
+                plan.env("ARGENLARP_LEGACY_RESOLUTION", "1");
                 plan.note("resolution", "PARTIALLY IMPLEMENTED", "A legacy launch-resolution override takes precedence over the INI. Reset Resolution (legacy launch override) to Runtime default to use Quick settings.", false);
             }
             let values = settings::load(&plan.settings_path)?;
@@ -573,6 +573,21 @@ mod tests {
         assert_eq!(p.environment["LARP_SUBRENDER_WORKERS"], "6");
         assert_eq!(p.environment["LARP_DSTORAGE_CACHE_GB"], "0");
         assert!(!p.environment.contains_key("LARP_MFG_UNLOCKER"));
+    }
+
+    #[test]
+    fn legacy_resolution_is_explicitly_reported_to_the_f10_runtime() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut c = Config {
+            compatibility: BTreeMap::from([("resolution".into(), "1920x1080".into())]),
+            ..Default::default()
+        };
+        c.paths.game_dir = temp.path().join("game");
+        c.paths.data_dir = temp.path().join("data");
+        fs::create_dir_all(&c.paths.game_dir).unwrap();
+        let p = plan(&c, Path::new("."), Kind::Play).unwrap();
+        assert_eq!(p.environment["ARGENLARP_LEGACY_RESOLUTION"], "1");
+        assert!(p.notices.iter().any(|n| n.key == "resolution"));
     }
     #[test]
     fn vodka_only_ini_values_are_reported_without_changing_the_file() {

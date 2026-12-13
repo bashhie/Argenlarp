@@ -19,6 +19,7 @@ export type Page =
   | 'PC Setup'
   | 'Profiles'
   | 'Save Games'
+  | 'Mods'
   | 'Runtimes'
   | 'Diagnostics'
   | 'Keybinds'
@@ -57,6 +58,7 @@ export interface LaunchOptions {
   dlssPreset: string
   logLevel: string
   recordingMode: string
+  preparationMode?: string
   collectTelemetry: boolean
   titleArgs: string[]
 }

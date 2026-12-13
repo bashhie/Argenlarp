@@ -1,16 +1,18 @@
 //! Product F10 canvas. Geometry is shared with layout.rs and the cached compositor.
 use super::*;
+use super::super::layout;
 
 pub(super) fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     if w < 64 || h < 36 {
         return None;
     }
     let mut c = Canvas::new(w, h, v.chinese)?;
-    let k = (w as f32 / 1920.0).min(h as f32 / 1080.0);
+    let transform = layout::Transform::new(w as i32, h as i32)?;
+    let k = transform.scale;
     let g = Geo {
         k,
-        ox: (w as f32 - 1920.0 * k) / 2.0,
-        oy: (h as f32 - 1080.0 * k) / 2.0,
+        ox: transform.ox,
+        oy: transform.oy,
         text: v.text,
     };
     let body = (BODY_FACE, g.px(21.0), 400);
@@ -126,14 +128,14 @@ pub(super) fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)
     // Persistent side navigation, with one independent page strip above the cards.
     c.text(g.x(160.0), g.y(222.0), "WORKSPACE", micro, tokens::FAINT);
     for (i, name) in v.domains.iter().enumerate() {
-        let y = 254.0 + i as f32 * 68.0;
+        let layout::Rect(_, y, _, bottom) = layout::domain(i);
         let active = i == v.domain;
         if active {
             c.round_rect(
                 g.x(148.0),
                 g.y(y),
                 g.x(436.0),
-                g.y(y + 56.0),
+                g.y(bottom),
                 g.s(11.0),
                 tokens::RAISED,
                 1.0,
@@ -142,7 +144,7 @@ pub(super) fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)
                 g.x(148.0),
                 g.y(y),
                 g.x(436.0),
-                g.y(y + 56.0),
+                g.y(bottom),
                 g.s(11.0),
                 tokens::SECONDARY,
                 0.38,
@@ -207,15 +209,15 @@ pub(super) fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)
     let query = c.fitted(&v.query, small, g.s(246.0));
     c.text(g.x(166.0), g.y(910.0), &query, small, tokens::MUTED);
     let n = v.tabs.len().max(1);
-    let tw = 1296.0 / n as f32;
+    let tw = (layout::TAB_END - layout::TAB_X) / n as f32;
     for (i, name) in v.tabs.iter().enumerate() {
-        let x = 472.0 + i as f32 * tw;
+        let layout::Rect(x, top, right, bottom) = layout::tab(i, n);
         if i == v.tab {
             c.round_rect(
                 g.x(x),
-                g.y(202.0),
-                g.x(x + tw - 6.0),
-                g.y(244.0),
+                g.y(top),
+                g.x(right),
+                g.y(bottom),
                 g.s(9.0),
                 tokens::RAISED,
                 1.0,
@@ -527,15 +529,15 @@ pub(super) fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)
             tokens::SECONDARY,
         );
         c.text_right(g.x(1734.0), g.y(382.0), "ESC  BACK", micro, tokens::MUTED);
-        let offset = choice.saturating_sub(10);
-        for (n, (label, current)) in v.options.iter().enumerate().skip(offset).take(11) {
-            let y = 402.0 + (n - offset) as f32 * 40.0;
+        let offset = choice.saturating_sub(layout::CHOICE_VISIBLE - 1);
+        for (n, (label, current)) in v.options.iter().enumerate().skip(offset).take(layout::CHOICE_VISIBLE) {
+            let layout::Rect(left, y, right, bottom) = layout::choice(n - offset);
             if n == choice {
                 c.round_rect(
-                    g.x(1370.0),
+                    g.x(left),
                     g.y(y),
-                    g.x(1748.0),
-                    g.y(y + 38.0),
+                    g.x(right),
+                    g.y(bottom),
                     g.s(7.0),
                     tokens::SECONDARY,
                     0.18,
@@ -570,8 +572,8 @@ pub(super) fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)
     let note = v
         .foot_note
         .as_deref()
-        .unwrap_or("Changes stay in your draft until you apply them.");
-    let note = c.fitted(note, small, g.s(780.0));
+        .unwrap_or("Valid changes autosave. Restart-required changes apply at the next launch.");
+    let note = c.fitted(note, small, g.s(1400.0));
     c.text(
         g.x(154.0),
         g.y(979.0),
@@ -583,16 +585,14 @@ pub(super) fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)
             tokens::MUTED
         },
     );
-    for (x, width, label, primary) in [
-        (1110.0, 190.0, "Cancel  /  F6", false),
-        (1320.0, 260.0, "Apply changes  /  F5", true),
-        (1600.0, 168.0, "Close  /  Esc", false),
-    ] {
+    for (rect, label, primary) in [(layout::CLOSE, "Close  /  F10", false)] {
+        let layout::Rect(x, y, right, bottom) = rect;
+        let width = right - x;
         c.round_rect(
             g.x(x),
-            g.y(962.0),
-            g.x(x + width),
-            g.y(1002.0),
+            g.y(y),
+            g.x(right),
+            g.y(bottom),
             g.s(9.0),
             if primary {
                 tokens::ACCENT

@@ -1,38 +1,34 @@
-# ArgenLARP engineering candidate
+# ArgenLARP 2.0.0-rc.2 engineering candidate
 
-Product version: **2.0.0-rc.1**. Start `argenlarp-launcher.exe`; its approved
-manifest selects `runtime/argenlarp.exe` before configuration and initialization.
+Start `argenlarp-launcher.exe`. It verifies the exact source-bound
+`runtime/argenlarp.exe` and dependencies before creating the child process.
+Engine base: VODKA 0.7.0 `ad61e45734ef790fe2de3f16e425eb566e48fc2d`.
+The final runtime/launcher hashes and source trees are in VERSION-MANIFEST.json.
 
-Runtime source: `ee05228`, on `perf/argenlarp-release-runtime-20261212-r4`.
-The source archive includes that exact runtime checkout alongside the product
-and its historical pristine integration reference. The manifest separately
-identifies the runtime's VODKA v0.6.0 base and the ArgenLARP integration patch.
+IMPLEMENTED: launch-time resolution ordering repair; active-monitor resolution
+selection; explicit restart and successful-present confirmation; startup rollback;
+recovered native ArgenLARP F9 Runtime Monitor; native F10 autosave, host VSync/
+tearing controls, independent informational visibility, capability-aware backend
+selection and actual output/NGX-evaluation reporting. Existing named profiles,
+cache data and launcher-first startup are preserved.
 
-Gameplay validation: **BLOCKED**. Packaging precedes the mandatory interactive
-acceptance test; this archive is an engineering candidate, not a stable release.
-The actual package validation record lists observed commands and results. A
-build, unit test or launcher configuration child does not certify gameplay.
+Prior reviewed Whiskey/Aexis adaptations remain separately hashed and attributed.
+Incompatible static-binding/shader ABI changes remain deferred. No blanket fork
+import, automatic texture reduction or unmeasured new threading policy is added.
+NVIDIA DLSS/Streamline components install separately from their publisher under
+their terms; missing DLLs are an availability failure, not an enabled DLSS mode.
 
-The preserved predecessor `cff60c3` completed 913 workspace tests with zero
-failures and 37 ignored tests. Its strict Clippy gate failed. This successor
-fixes the declared Rust minimum, bytecode API naming, typed native exports,
-intentional resource ownership and target diagnostics. Its own immutable
-validation results must be checked separately; predecessor counts do not
-certify the successor.
+See BUILD_VALIDATION.md for exact TESTED and VERIFIED IN GAME results.
+Gameplay/performance acceptance remains BLOCKED until that record supplies
+final-build evidence. There is no claimed native-FPS, 1%/0.1%-low, VRAM or visual
+parity gain from a successful build. Frame Generation is measured separately.
 
-All source-bound binary hashes, dependency hashes and source trees are in the
-runtime manifest and source manifest. Existing cache and history data remain
-preserved. Gameplay tests require independent profile/save/cache copies.
+Exclusive fullscreen, refresh/monitor switching and dynamic resolution remain
+UNSUPPORTED. Experimental title fields require visual validation. Windows AMD
+and Linux/Proton soak are outstanding; no stable tag is issued.
 
-Allocator CPU benchmarks remain synthetic. No controlled native FPS gain or
-long-session stability is established by them. Frame Generation must be off
-for native FPS measurements; warm and cold startup are separate cohorts.
-
-The retained Xbox inventory covers 88,744 creation records, including 86,062
-graphics records. The 65-program input corpus includes 31 pixel programs.
-Offline wave32/wave64 DXIL validation is separate from hardware execution.
-There is no wave64 hardware result and no matching Xbox/PS5 reference capture.
-Visual parity and unavailable PS5 pipeline details remain **BLOCKED**.
-
-Windows AMD and Linux/Proton soak coverage is still required before a stable
-release. See external continuation evidence for exact remaining blockers.
+Requirements: Windows x64, x86-64-v3 CPU, supported D3D12 GPU/driver, Microsoft
+VC++ x64 and Edge WebView2. Agility, matching shaders, SDL3 and FidelityFX have
+their notices. No game files, saves, caches or user profile data are included.
+The Release and Developer archives use the same Release executable pair;
+SHA256SUMS.txt and per-file manifests verify extracted content.

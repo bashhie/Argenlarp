@@ -496,7 +496,21 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "requires an exclusive interactive desktop; foreign foreground changes invalidate the focus observation"]
     fn native_window_resize_focus_minimize_shutdown_and_reopen() {
+        // Settings tests can create their own process-wide painter and GDI
+        // font cache. Measure this worker in a fresh process, as a runtime
+        // restart does, so unrelated tests cannot invalidate the counters.
+        const CHILD: &str = "ARGENLARP_NATIVE_WINDOW_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "settings::menu::argenlarp::window::tests::native_window_resize_focus_minimize_shutdown_and_reopen", "--ignored", "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .output().unwrap();
+            assert!(result.status.success(), "native window child failed:\n{}\n{}",
+                String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+            return;
+        }
         #[link(name = "user32")]
         unsafe extern "system" {
             fn GetGuiResources(process: HANDLE, flags: u32) -> u32;
@@ -547,6 +561,17 @@ mod tests {
             OWNER.store(owner as isize, std::sync::atomic::Ordering::Release);
             let baseline = counts();
             for generation in 0..2 {
+                // Restore the test owner after minimizing or destroying an
+                // owned popup. The companion is still forbidden to activate.
+                let foreground = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+                if foreground != 0 && foreground != current {
+                    windows_sys::Win32::System::Threading::AttachThreadInput(current, foreground, 1);
+                }
+                SetForegroundWindow(owner);
+                if foreground != 0 && foreground != current {
+                    windows_sys::Win32::System::Threading::AttachThreadInput(current, foreground, 0);
+                }
+                until(|| GetForegroundWindow() == owner);
                 let shared = Arc::new((Mutex::new(Mailbox::default()), Wake::default()));
                 let worker_shared = shared.clone();
                 let thread = std::thread::spawn(move || run(worker_shared));
