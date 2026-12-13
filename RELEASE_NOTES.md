@@ -1,4 +1,9 @@
-# ArgenLARP 2.0.0-rc.2 engineering candidate
+# ArgenLARP V3 — 3.0.0-rc.1
+
+Current changes, measurements, package identity and limitations are in
+`V3_RELEASE_NOTES.md`, `V3_PIPELINE_REPORT.md`, `V3_BUILD_VALIDATION.md` and
+`V3_KNOWN_LIMITATIONS.md`. The continuation record below describes preserved
+features; its earlier validation is historical.
 
 Start `argenlarp-launcher.exe`. It verifies the exact source-bound
 `runtime/argenlarp.exe` and dependencies before creating the child process.

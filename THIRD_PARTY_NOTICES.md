@@ -61,8 +61,9 @@ source and its MIT notice are retained in the historical parent source tree;
 NIS is not incorporated into this pinned runtime.
 DLSS, Streamline, XeSS, Visual C++ and WebView2 are obtained separately from their
 publishers. Corresponding ArgenLARP/launcher source and build scripts accompany
-the binary distribution as `ArgenLARP-Source.zip`, including the clean GPL VODKA
-reference source. Preserve both archives together when distributing this release.
+the binary distribution as `ArgenLARP-V3-Developer.zip`, including the exact
+derived GPL VODKA source and both hash-bound patches. Preserve both archives
+together when distributing this release candidate.
 
 No game executable, game archive, save, dump, proprietary SDK, or driver DLL
 is part of the source repository or release packaging workflow.

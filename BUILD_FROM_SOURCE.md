@@ -1,4 +1,4 @@
-# Build the VODKA 0.7 ArgenLARP candidate
+# Build ArgenLARP V3 (3.0.0-rc.1 / VODKA 0.7)
 
 Use a new checkout and separate output directories. The historical root runtime
 is not the candidate runtime. Rust 1.98.1 MSVC, Windows SDK/C++ tools, DXC,
@@ -36,7 +36,22 @@ Python, Node, pnpm and WebView2 are needed on Windows.
    `pnpm typecheck`, `pnpm lint`, `pnpm build`; then Cargo/Tauri with an embedded
    exact runtime hash, manifest hash, runtime source commit and source-tree hash
     (`ARGENLARP_VODKA_SHA256`, `ARGENLARP_VODKA_MANIFEST_SHA256`,
-    `ARGENLARP_RUNTIME_SOURCE_COMMIT`, `ARGENLARP_RUNTIME_SOURCE_TREE`).
+     `ARGENLARP_RUNTIME_SOURCE_COMMIT`, `ARGENLARP_RUNTIME_SOURCE_TREE`).
+
+The Developer archive also includes the exact derived runtime under
+`source/runtime` and product inputs under `source/product`. Build the runtime
+from that derived directory, using the two recorded patch digests; it already
+contains both patches. `tools/v3-runtime.py` is an incremental helper for the
+previous continuation, not a replacement for applying the sealed patches to
+pristine VODKA. Offline benchmarking uses disposable caches only:
+`tools/v3-benchmark.py --before <baseline-exe> --after <candidate-exe>
+--corpus <private-extracted-shaders> --output <new-directory> --count 128`.
+The benchmark interleaves both implementations with five warm runs per profile;
+`--repeats` can increase that count. Driver-global caches are never cleared, so
+the first run is cold only for the disposable application cache.
+Never distribute the private benchmark corpus. The new code does not change
+shader translation output; wave32/wave64 settings remain part of their existing
+cache identities.
 
 The current helpers are `tools/build-argenlarp-runtime.ps1 -Candidate`,
 `tools/verify-functional-source.py`, `tools/functional-release.py stage`, and

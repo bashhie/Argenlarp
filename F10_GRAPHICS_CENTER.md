@@ -34,6 +34,12 @@ Hiding generated-frame information changes only drawing; it does not touch FG,
 multiplier, Reflex or scheduling. Explicit individual overrides can override the
 master. Presentation preferences share the sidecar but use distinct fields.
 
+V3 displays `✓ Visible` for effective visibility and uppercase `X Oculto` when
+hidden. Inherited settings include `(heredado)` and follow the master. The
+click/save/reload regression checks both controls independently through the
+native layout hit test and activation path. These are automated interaction
+checks; final-candidate gameplay mouse interaction remains NOT VERIFIED.
+
 Every title option retains its description and saved/running values. Additional
 host controls explain their real effect. Backend initialization is distinguished
 from successful NGX evaluation and from actual presentation.

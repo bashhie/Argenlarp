@@ -1,11 +1,18 @@
 <p align="center"><img src="docs/argenlarp-logo.png" alt="ArgenLARP" width="260"></p>
 
-# ArgenLARP V2 — 2.0.0-rc.2
+# ArgenLARP V3 — 3.0.0-rc.1
 
 ArgenLARP keeps its launcher and in-game F10 Graphics Center while updating the
 derived runtime to official **VODKA v0.7.0**, commit
 `ad61e45734ef790fe2de3f16e425eb566e48fc2d`. The runtime is built from a clean,
 separate upstream checkout with a source-hashed ArgenLARP integration patch.
+
+V3 adds gameplay-compatible compute pipeline preparation, bounded offline root
+reuse and clear `✓ Visible` / `X Oculto` informational indicators. Install from
+`INSTALL-V3.md`; use `V3_RELEASE_NOTES.md`, `V3_BUILD_VALIDATION.md` and
+`V3_PIPELINE_REPORT.md` for current evidence. Historical documents below retain
+the earlier implementation record. Gameplay performance and visual equivalence
+remain explicitly unverified unless the V3 reports say otherwise.
 
 ```text
 argenlarp-launcher.exe

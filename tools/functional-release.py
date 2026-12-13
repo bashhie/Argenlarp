@@ -18,8 +18,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = "ad61e45734ef790fe2de3f16e425eb566e48fc2d"
-VERSION = "1.0.0"
-RUNTIME_VERSION = "2.0.0-rc.2+vodka.0.7.0"
+VERSION = "3.0.0-rc.1"
+RUNTIME_VERSION = "3.0.0-rc.1+vodka.0.7.0"
 
 
 def sha(p):
@@ -84,7 +84,7 @@ def stage(args):
     for marker in [f"ARGENLARP-INTEGRATION:{foundation['patch_sha256']};",f"ARGENLARP-RENDERER:{renderer['patch_sha256']};"]:
         if marker.encode() not in blob: raise ValueError("Build identity mismatch")
     cli=subprocess.check_output([str(args.exe),"--version"],text=True).strip()
-    if cli!="argenlarp 2.0.0-rc.2+vodka.0.7.0": raise ValueError(cli)
+    if cli!="argenlarp "+RUNTIME_VERSION: raise ValueError(cli)
     matches=re.findall(rb"VODKA-BUILD-ID:([A-Za-z0-9._-]+);",blob)
     build_id=next((s.decode() for s in matches if s.startswith(b"ad61e45734ef-")),None)
     if not build_id: raise ValueError("Missing build ID")
@@ -105,6 +105,7 @@ def stage(args):
         shutil.copy2(args.reference/src,licenses/name)
     scripts=args.output/"scripts";scripts.mkdir()
     shutil.copy2(args.reference/"scripts/get-runtimes.ps1",scripts/"get-runtimes.ps1")
+    shutil.copy2(ROOT/"licenses/D3D12-Agility-distributable-files.txt",args.output/"D3D12/distributable-files.txt")
     entries=[dict(path=n,required=True,**v) for n,v in inventory(args.output).items()]
     manifest=dict(configuration_schema=1,runtime_provider="vodka",runtime_version="0.7.0",runtime_commit=PIN,
         runtime_tag="v0.7.0",runtime_executable="argenlarp.exe",runtime_sha256=sha(args.exe),cli_version=cli,
@@ -138,7 +139,7 @@ def package(args):
         directory=args.output/kind;directory.mkdir()
         shutil.copy2(args.launcher,directory/"argenlarp-launcher.exe")
         shutil.copytree(args.runtime,directory/"runtime")
-        for name in ["README.md","RELEASE_NOTES.md","CHANGELOG.md","V2_COMPARISON.md","F9_FUNCTIONALITY.md","F10_GRAPHICS_CENTER.md","RESOLUTION_FIX.md","DLSS_INTEGRATION.md","NVIDIA_PERFORMANCE_REPORT.md","WHISKEY_INTEGRATION.md","CACHE_PRESERVATION_REPORT.md","BUILD_VALIDATION.md","THIRD_PARTY_NOTICES.md","LICENSE"]:
+        for name in ["README.md","RELEASE_NOTES.md","CHANGELOG.md","V2_COMPARISON.md","F9_FUNCTIONALITY.md","F10_GRAPHICS_CENTER.md","RESOLUTION_FIX.md","DLSS_INTEGRATION.md","NVIDIA_PERFORMANCE_REPORT.md","WHISKEY_INTEGRATION.md","CACHE_PRESERVATION_REPORT.md","BUILD_VALIDATION.md","THIRD_PARTY_NOTICES.md","LICENSE","V3_RELEASE_NOTES.md","V2_VS_V3_COMPARISON.md","V3_PERFORMANCE_REPORT.md","V3_PIPELINE_REPORT.md","V3_BUILD_VALIDATION.md","V3_KNOWN_LIMITATIONS.md","INSTALL-V3.md","PIPELINE_PRECOMPILATION_BEFORE_AFTER.csv"]:
             source=ROOT/name
             if not source.is_file(): raise ValueError(f"Required release document missing: {name}")
             # Product prose may describe local evidence; do not distribute the
@@ -147,6 +148,8 @@ def package(args):
             text=re.sub(r"[A-Z]:[\\/]Users[\\/][^\s`'\"<>]+","<local-evidence-path>",text,flags=re.I)
             (directory/name).write_text(text,encoding="utf-8")
         config=directory/"config";config.mkdir()
+        shutil.copytree(ROOT/"licenses",directory/"licenses")
+        shutil.copy2(ROOT/"launcher/src/fonts/OFL.txt",directory/"licenses/Archivo-OFL.txt")
         shutil.copy2(ROOT/"argenlarp-integration/settings-defaults.ini",config/"settings-defaults.ini")
         profiles=config/"profiles";profiles.mkdir()
         for name,upscaler,mode in [("native","off","native"),("dlss-quality","dlss","quality"),("dlss-balanced","dlss","balanced"),("dlss-performance","dlss","performance")]:
@@ -170,12 +173,18 @@ def package(args):
                     if str(Path.home()).encode().lower() in data.lower(): raise ValueError(f"Source contains user profile: {name}")
                     dest=source/prefix/name;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(data)
             if args.symbols: shutil.copy2(args.symbols,directory/"argenlarp.pdb")
+            if args.reports:
+                # Only explicitly prepared public reports. Never copy the build
+                # folder: it also contains private corpus, logs and game paths.
+                shutil.copytree(args.reports,directory/"reports")
+        if kind=="Release":
+            (directory/"CORRESPONDING-SOURCE.txt").write_text("Corresponding source, build scripts and symbols are in ArgenLARP-V3-Developer.zip, distributed alongside this archive. Preserve both archives when redistributing. Product repository: https://github.com/bashhie/Argenlarp\n",encoding="utf-8")
         files=inventory(directory)
         write(directory/"FILE-MANIFEST.json",files)
         files=inventory(directory)
         (directory/"SHA256SUMS.txt").write_text("".join(f"{v['sha256']}  {n}\n" for n,v in sorted(files.items())),encoding="utf-8")
         expected=inventory(directory)
-        archive=args.output/f"ArgenLARP-{VERSION}-{kind}.zip"
+        archive=args.output/f"ArgenLARP-V3-{kind}.zip"
         with zipfile.ZipFile(archive,"x",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
             for name in expected: z.write(directory/name,"ArgenLARP/"+name)
         extraction=args.output/(kind+" clean extraction with spaces");extraction.mkdir()
@@ -199,5 +208,6 @@ if __name__=="__main__":
     s=sub.add_parser("package")
     for name in ["runtime","source","launcher","launcher-record","validation","output"]: s.add_argument("--"+name,type=Path,required=True)
     s.add_argument("--symbols",type=Path)
+    s.add_argument("--reports",type=Path)
     s.add_argument("--allow-unverified-candidate",action="store_true",help="Deliver review artifacts with incomplete gameplay stated explicitly")
     args=p.parse_args();(stage if args.command=="stage" else package)(args)
