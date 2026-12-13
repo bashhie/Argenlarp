@@ -19,8 +19,10 @@ def sha(path):
 
 
 def validate(source: Path, dxc: Path, output: Path):
-    output.mkdir(parents=True, exist_ok=False)
     shader_dir = source / "shaders/replace"
+    paths=sorted(shader_dir.glob("*.hlsl"))
+    if not paths: raise ValueError(f"No replacement shader sources at {shader_dir}; refuse an empty validation")
+    output.mkdir(parents=True, exist_ok=False)
     def compile_shader(path):
         stage = path.stem.split(".")[-1]
         profile = {"compute":"cs_6_6", "vertex":"vs_6_6", "pixel":"ps_6_6", "mesh":"ms_6_6"}[stage]
@@ -41,7 +43,7 @@ def validate(source: Path, dxc: Path, output: Path):
             root_interface="BLOCKED" if any(ext in sidecars for ext in ["cbvs","srvs","tsrvs","tuavs"]) else "NOT TESTED",
             gameplay="NOT TESTED", performance="NOT TESTED", visual_quality="NOT TESTED")
     with ThreadPoolExecutor(max_workers=2) as pool:
-        rows = list(pool.map(compile_shader, sorted(shader_dir.glob("*.hlsl"))))
+        rows = list(pool.map(compile_shader, paths))
     report = dict(status="TESTED" if all(r["exit_code"] == 0 for r in rows) else "BLOCKED",
         compiler=str(dxc), compiler_sha256=sha(dxc), compiler_version=subprocess.check_output([str(dxc),"--version"],text=True).strip(),
         total=len(rows), compiled=sum(r["exit_code"] == 0 for r in rows),
