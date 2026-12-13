@@ -76,11 +76,7 @@ def verify(archive, destination, developer, expected_commit=None, private_roots=
         payload = {}
         entries = {}
         for i in infos:
-            # The developer archive intentionally includes the runtime's PDB.
-            check = i.filename
-            if developer and check in {"ArgenLARP/argenlarp.pdb", "ArgenLARP/argenlarp-launcher.pdb"}:
-                check = check.removesuffix(".pdb") + ".symbols"
-            pe.check_name(check)
+            pe.check_name(i.filename)
             mode = stat.S_IFMT(i.external_attr >> 16)
             require(not i.is_dir() and mode in {0, stat.S_IFREG} and not i.flag_bits & 1, "Invalid member")
             require(i.filename.startswith("ArgenLARP/"), "Unexpected root")

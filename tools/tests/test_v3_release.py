@@ -46,6 +46,8 @@ class V3ReleaseTests(unittest.TestCase):
         self.assertEqual(drives.check_payload("config/settings.ini", b"C:/data D:/cache"), [])
         irrelevant = drives.check_payload("runtime/vendor.dll", b"MZ\x9f" + b"R:/" + b"\x04\x90")
         self.assertEqual(irrelevant[0]["classification"], "Irrelevant occurrence")
+        incidental = drives.check_payload("argenlarp-launcher.exe", b"MZ\x9f" + b"s:// [];javascript")
+        self.assertEqual(incidental[0]["classification"], "Irrelevant occurrence")
         with self.assertRaisesRegex(ValueError, "Unsupported drive"):
             drives.check_payload("runtime/vendor.dll", b"MZ\x9f" + b"R:/" + "Córdoba/cache".encode())
 

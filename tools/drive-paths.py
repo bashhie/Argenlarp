@@ -30,12 +30,13 @@ def check_payload(name, data):
         for char in suffix:
             if not char.isprintable() or char == "\ufffd": break
             printable += char
-        if not binary or len(printable) >= 3:
+        if not binary or (len(printable) >= 3 and not printable[0].isspace()
+                and printable[0] not in "\"'[]{};=:?<>|"):
             matches.append(match)
     irrelevant = len(raw_matches) - len(matches)
     if not matches:
         return [dict(classification="Irrelevant occurrence", occurrences=irrelevant,
-            reason="Non-text bytes in PE payload; no printable path suffix")]
+            reason="PE byte/string occurrence has no plausible Windows path suffix")]
     # Regression fixtures deliberately demonstrate rejected input. Historical
     # records remain outside release payloads; no document or PE exemption.
     fixture = name.startswith("source/product/tools/tests/")
