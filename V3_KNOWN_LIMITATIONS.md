@@ -18,6 +18,11 @@ represent the title's complete graphics PSO permutations. Compute preparation
 uses actual runtime pipeline identity. Full title discovery/startup time and
 first-gameplay hitch reduction require a controlled session. Offline sample
 results cannot be extrapolated to the observed 1,392.255-second startup wait.
+The real 128-shader sample contains one translation unsupported by both builds;
+all measurements retain it and report 127/128 successful translations. A warm
+retained compute blob is checksum-validated preparation, not proof of a driver
+load or an in-game hitch reduction. Driver compatibility is checked during
+gameplay creation and failures retain the existing fresh-build fallback.
 
 NOT IMPLEMENTED: usage-frequency-weighted pipeline manifest. Existing
 `drawn-pipelines.txt` records actual use as a set and already influences

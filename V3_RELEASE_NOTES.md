@@ -15,7 +15,8 @@ hiding FG information does not change frame-generation scheduling.
 IMPLEMENTED: offline graphics checks reuse identical root signatures in a
 bounded per-worker cache. Compute preparation uses the gameplay pipeline
 description and scoped blob store so subsequent gameplay can restore compatible
-compute PSOs. Atomic publication, incomplete-identity memory-only fallback and
+compute PSOs. Warm preparation checksum-validates existing scoped entries without
+recreating disposable host PSOs; gameplay retains driver validation. Atomic publication, incomplete-identity memory-only fallback and
 adapter/driver/PIX separation remain required.
 
 Measurements and acceptance are in `V3_PIPELINE_REPORT.md` and

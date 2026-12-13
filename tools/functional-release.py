@@ -173,6 +173,7 @@ def package(args):
                     if str(Path.home()).encode().lower() in data.lower(): raise ValueError(f"Source contains user profile: {name}")
                     dest=source/prefix/name;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(data)
             if args.symbols: shutil.copy2(args.symbols,directory/"argenlarp.pdb")
+            if args.launcher_symbols: shutil.copy2(args.launcher_symbols,directory/"argenlarp-launcher.pdb")
             if args.reports:
                 # Only explicitly prepared public reports. Never copy the build
                 # folder: it also contains private corpus, logs and game paths.
@@ -208,6 +209,7 @@ if __name__=="__main__":
     s=sub.add_parser("package")
     for name in ["runtime","source","launcher","launcher-record","validation","output"]: s.add_argument("--"+name,type=Path,required=True)
     s.add_argument("--symbols",type=Path)
+    s.add_argument("--launcher-symbols",type=Path)
     s.add_argument("--reports",type=Path)
     s.add_argument("--allow-unverified-candidate",action="store_true",help="Deliver review artifacts with incomplete gameplay stated explicitly")
     args=p.parse_args();(stage if args.command=="stage" else package)(args)

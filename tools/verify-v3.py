@@ -30,15 +30,24 @@ def verify(archive, destination, developer):
         require(len(infos) == len({i.filename.casefold() for i in infos}), "Duplicate paths")
         require(z.testzip() is None, "ZIP CRC failure")
         payload = {}
+        profile = str(Path.home())
+        private_markers = [value.encode().lower() for value in
+            [profile, profile.replace("\\", "/"), profile.replace("\\", "\\\\")]]
         for i in infos:
             # The developer archive intentionally includes the runtime's PDB.
             check = i.filename
-            if developer and check == "ArgenLARP/argenlarp.pdb":
-                check = "ArgenLARP/argenlarp.symbols"
+            if developer and check in {"ArgenLARP/argenlarp.pdb", "ArgenLARP/argenlarp-launcher.pdb"}:
+                check = check.removesuffix(".pdb") + ".symbols"
             pe.check_name(check)
             require(not i.is_dir() and not stat.S_ISLNK(i.external_attr >> 16) and not i.flag_bits & 1, "Invalid member")
             require(i.filename.startswith("ArgenLARP/"), "Unexpected root")
+            if not developer:
+                require(not {p.casefold() for p in i.filename.split("/")}.intersection({"cache", "caches", "saves", "private-corpus"}), "Private runtime data")
             data = z.read(i)
+            # Symbols and PE images carry compiler paths; source/config/report
+            # payloads must not distribute the builder's user profile.
+            if Path(i.filename).suffix.lower() not in {".exe", ".dll", ".pdb"}:
+                require(not any(marker in data.lower() for marker in private_markers), "Private builder path: " + i.filename)
             payload[i.filename.removeprefix("ArgenLARP/")] = (len(data), sha(data))
         files = json.loads(z.read("ArgenLARP/FILE-MANIFEST.json"))
         expected = {n: dict(bytes=size, sha256=digest) for n, (size, digest) in payload.items() if n not in {"FILE-MANIFEST.json", "SHA256SUMS.txt"}}
@@ -56,6 +65,11 @@ def verify(archive, destination, developer):
         require(runtime["cli_version"] == "argenlarp 3.0.0-rc.1+vodka.0.7.0", "Wrong runtime identity")
         require(payload["runtime/argenlarp.exe"][1] == runtime["runtime_sha256"], "Wrong runtime hash")
         require(payload["argenlarp-launcher.exe"][1] == version["launcher"]["launcher_sha256"], "Wrong launcher hash")
+        require(version["release_ready"] is False, "Review archives must retain pending gameplay status")
+        validation = json.loads(z.read("ArgenLARP/VALIDATION.json"))
+        require(validation["gameplay"] == "NOT VERIFIED", "Unexpected gameplay certification")
+        require(validation["runtime_sha256"] == runtime["runtime_sha256"] and
+            validation["launcher_sha256"] == version["launcher"]["launcher_sha256"], "Validation pair differs")
         for entry in runtime["dependency_manifest"]:
             require(payload["runtime/" + entry["path"]] == (entry["bytes"], entry["sha256"]), "Dependency mismatch")
         required = {"runtime/D3D12/D3D12Core.dll", "runtime/SDL3.dll", "runtime/fsr/amd_fidelityfx_loader_dx12.dll",

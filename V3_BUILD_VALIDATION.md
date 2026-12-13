@@ -20,12 +20,19 @@ and emits 160 bytes. A runtime suite invocation without the documented
 `ARGENLARP_TEST_AGILITY` failed that fixture on the old system serializer; the
 failure log is preserved. A new invalid-input preparation test exposed an early
 replacement-state lookup; rejection was moved before the lookup. The final
-full-suite result is **1,357 passed results including one nested fixture, zero
-failures, 32 ignored**. GPU: 579 passed / 19 ignored. HLE: 296 passed / 3 ignored.
+full-suite result is **1,358 passed results including one nested fixture, zero
+failures, 32 ignored**. GPU: 580 passed / 19 ignored. HLE: 296 passed / 3 ignored.
 Shader: 172 passed / 7 ignored. CLI: 51 passed / 1 ignored. The protected native
 Windows blob-scoping test, malformed compute input rejection, F10 click/save/
 reload independence and both root-identity tests passed. Exact artifact
 identities are appended below.
+
+The incremental compute-cache regression checks valid retained entries, damaged
+and missing entries, unchanged gameplay creation, and cleanup after panic across
+threads. The first measured compute implementation restored disposable PSOs and
+regressed warm preparation; it was replaced before packaging. Initial launcher
+build output was preserved without attribution after the clean-source guard
+detected concurrent report edits; the matched launcher uses a later clean build.
 
 The original live runtime/launcher and caches were read-only inputs. Baseline
 PID 30220 exited after its log recorded window closed, exit code 0; no stop,

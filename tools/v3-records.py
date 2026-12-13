@@ -44,16 +44,17 @@ def records(a):
         runtime_sha256=manifest["runtime_sha256"], runtime_manifest_sha256=sha(a.runtime / "runtime-manifest.json"),
         product_version="3.0.0-rc.1", architecture="x86_64-pc-windows-msvc", bundled_installer=False)
     record = a.output / "launcher-build.json"
-    if record.is_file():
-        existing = json.loads(record.read_text(encoding="utf-8-sig"))
-        for key in ["launcher_sha256", "runtime_sha256", "runtime_manifest_sha256", "runtime_source_tree", "runtime_source_commit"]:
-            if existing[key] != build[key]:
-                raise ValueError("Existing matched build differs: " + key)
-        build = existing
-    else:
-        record.write_text(json.dumps(build, indent=2) + "\n")
-    tests = {label: summarize_tests(evidence / filename) for label, filename in
-        [("runtime", "runtime-tests-final-02.log"), ("launcher", "launcher-tests.log")]}
+    # Only the clean-source build helper can attribute a launcher to a commit.
+    # Never synthesize a successful build record from files found on disk.
+    existing = json.loads(record.read_text(encoding="utf-8-sig"))
+    for key in ["launcher_sha256", "runtime_sha256", "runtime_manifest_sha256", "runtime_source_tree", "runtime_source_commit"]:
+        if existing[key] != build[key]:
+            raise ValueError("Existing matched build differs: " + key)
+    build = existing
+    final_runtime_tests = a.output / "runtime-tests-final.log"
+    if not final_runtime_tests.is_file():
+        final_runtime_tests = evidence / "runtime-tests-final-02.log"
+    tests = dict(runtime=summarize_tests(final_runtime_tests), launcher=summarize_tests(evidence / "launcher-tests.log"))
     if any(r["failed"] or r["passed"] == 0 for r in tests.values()):
         raise ValueError("Automated suite failed or missing")
     (public / "automated-tests.json").write_text(json.dumps(tests, indent=2) + "\n")
@@ -65,7 +66,9 @@ def records(a):
         live_preservation="No stop/input/overwrite issued. Historical baseline log reports window closed and exit 0; completion CIM inspection found no game or launcher process.")
     (a.output / "VALIDATION.json").write_text(json.dumps(validation, indent=2) + "\n")
     for name in ["launcher-build.json", "VALIDATION.json"]:
-        shutil.copy2(a.output / name, public / name)
+        data = json.loads((a.output / name).read_text(encoding="utf-8-sig"))
+        data.pop("target", None)
+        (public / name).write_text(json.dumps(data, indent=2) + "\n")
     for filename in ["source-verification-final.json", "runtime-build.json"]:
         p = a.output / filename
         if not p.is_file():
@@ -75,13 +78,17 @@ def records(a):
             for key in ["worktree", "target", "runtime_path", "executable"]:
                 data.pop(key, None)
             (public / filename).write_text(json.dumps(data, indent=2) + "\n")
-    summary = a.output / "benchmark/summary.json"
+    summary = a.benchmark / "summary.json" if a.benchmark else a.output / "benchmark/summary.json"
     if summary.is_file():
         shutil.copy2(summary, public / "pipeline-summary.json")
     # Retain actual test output with workspace/user paths removed; no runtime
     # logs, extracted shader inputs, preferences or launch history are copied.
     for filename in ["runtime-tests-final-02.log", "launcher-tests.log", "product-tests-final-02.log", "additional-integration-tests.log", "performance-tools-tests.log", "frontend-tests.log", "lint-final.log", "typescript-final.log", "frontend-production.log"]:
         path = evidence / filename
+        if filename == "runtime-tests-final-02.log":
+            path = final_runtime_tests
+        if filename == "product-tests-final-02.log" and (a.output / "product-tests-final.log").is_file():
+            path = a.output / "product-tests-final.log"
         raw = path.read_bytes()
         text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "utf-8-sig", errors="replace")
         text = text.replace(str(ROOT.parent), "<build-root>").replace(str(ROOT.parent).replace("\\", "/"), "<build-root>")
@@ -95,4 +102,5 @@ if __name__ == "__main__":
     for name in ["runtime", "launcher", "output"]:
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--evidence", type=Path, help="Preserved automated-test output directory")
+    p.add_argument("--benchmark", type=Path, help="Final offline benchmark directory")
     records(p.parse_args())
