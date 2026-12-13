@@ -40,3 +40,15 @@ from successful NGX evaluation and from actual presentation.
 
 See `BUILD_VALIDATION.md` for final TESTED / VERIFIED IN GAME coverage. Reachable
 title fields do not imply that every visual effect has been verified on this GPU.
+# Pointer repair — 2026-12-13
+
+IMPLEMENTED and targeted TESTED: the active `settings_surface.rs` painter used
+sidebar domains at x=148–436 and y=254+68*i, tabs at y=202–244 and cards at
+x=482–1318. The old hit tester still used horizontal domains at y=20–63,
+tabs at y=77–112 and rows at x=33–970. This was stale layout geometry, not an
+unexplained DPI offset. `layout::Transform` now supplies the centered 1920×1080
+mapping to painting, hover and clicks; control rectangles come from `layout`.
+Dropdowns own input until closed and include a mouse Back target. Obsolete
+Apply/Cancel controls were removed from the autosave surface. The footer states
+when a saved change needs restart. Gameplay evidence is recorded separately.
+

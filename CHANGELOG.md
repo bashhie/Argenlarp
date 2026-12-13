@@ -6,6 +6,8 @@
 - Recover the original ArgenLARP F9 painter on the VODKA 0.7 sampler.
 - Wire F10 VSync/tearing to host presentation; retain independent visibility.
 - Validate sidecar values and report NGX initialization versus evaluation.
+- Align F10 click and hover geometry with the active sidebar/card painter; share
+  the client-to-reference transform and remove obsolete draft buttons.
 - Preserve the pinned base, reviewed candidate work and existing user caches.
 - See BUILD_VALIDATION.md for tested coverage; no FPS improvement is inferred.
 
