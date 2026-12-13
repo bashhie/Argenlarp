@@ -2,9 +2,9 @@
 
 The release remains `3.0.0-rc.1`, with `argenlarp-launcher.exe` as the normal
 entry point and `runtime/argenlarp.exe` as its managed child. This continuation
-changes release documentation, build path mapping, packaging and verification.
-It does not change runtime source, renderer patches, shaders, cache keys or
-formats, F10 behavior, profiles or the launcher configuration contract.
+changes release documentation, build path mapping, launcher drive validation,
+packaging and verification. Runtime source, renderer patches, shaders, cache keys,
+formats, F10 behavior and profiles retain their sealed source identity.
 
 Historical evidence locations use `<validation-root>` and `<build-root>`.
 The F9/F10 report retains `argenlarp-ui-validation-20261211-r1/before` and its
@@ -51,7 +51,7 @@ established. Native FPS, 1%/0.1% lows, gameplay frame times, VRAM, image quality
 interactive F9/F10, DLSS/FG gameplay and platform soak remain NOT VERIFIED.
 The frequency-weighted usage manifest remains NOT IMPLEMENTED.
 
-The completion rerun executed 1,358 runtime passing results (including one
+The earlier completion rerun executed 1,358 runtime passing results (including one
 nested fixture), zero failures and 32 ignored, using the explicit Agility test
 serializer. Launcher: 98 passed. Frontend: 16 passed. Packaging/integration:
 33 passed. Additional integration tools: 114 passed. Performance tools: 35
