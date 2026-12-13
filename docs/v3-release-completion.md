@@ -31,14 +31,14 @@ tree is required. Both archives record that product commit/tree independently of
 the unchanged derived runtime source tree. Then run:
 
 ```powershell
-python tools/verify-v3.py <archives> <new-extraction-directory> --expected-commit <product-commit> --product-source . --private-root <private-build-root>
+python tools/verify-v3.py <archives> <new-extraction-directory> --expected-commit <product-commit> --product-source . --runtime-source <derived-runtime> --private-root <private-build-root>
 python -m unittest discover -s tools/tests -v
 ```
 
 The independent verifier reads both ZIP central directories, decompresses every
 entry, verifies CRC, canonical Windows paths, entry types, required product and
 developer inputs, internal manifests, extracted bytes and external SHA-256 sums.
-It compares the extracted product source to Git's candidate tree and all common
+It compares all extracted product/runtime sources to their Git trees and all common
 Release/Developer files to each other. Privacy checks include PE images, symbols,
 UTF-8, UTF-16 and escaped paths; compiler files have no exemption. Reports include
 every entry's size, CRC and SHA-256. CLI checks use isolated cache/data folders.

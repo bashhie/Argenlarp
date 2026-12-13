@@ -190,6 +190,7 @@ def main():
     p.add_argument("extraction", type=Path)
     p.add_argument("--expected-commit", required=True)
     p.add_argument("--product-source", type=Path, required=True)
+    p.add_argument("--runtime-source", type=Path, required=True)
     p.add_argument("--private-root", action="append", default=[])
     a = p.parse_args()
     result = {}
@@ -210,6 +211,10 @@ def main():
         release = Path(result["Release"]["extraction"])
         developer = Path(result["Developer"]["extraction"])
         result["Developer"]["git_source_files"] = verify_product_source(developer / "source/product", a.product_source, a.expected_commit)
+        version = json.loads((developer / "VERSION-MANIFEST.json").read_text())
+        expected_tree = subprocess.check_output(["git", "rev-parse", a.expected_commit + "^{tree}"], cwd=a.product_source, text=True).strip()
+        require(version["product_tree"] == expected_tree, "Wrong candidate tree")
+        result["Developer"]["runtime_source_files"] = verify_product_source(developer / "source/runtime", a.runtime_source, version["runtime"]["source_tree"])
         compared = 0
         for path in release.rglob("*"):
             if path.is_file() and path.name not in {"FILE-MANIFEST.json", "SHA256SUMS.txt", "CORRESPONDING-SOURCE.txt"}:
