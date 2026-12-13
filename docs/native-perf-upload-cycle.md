@@ -14,7 +14,7 @@ The historical runtime at the product root is not compiled for this cycle.
 The pristine reference remains detached at the pin.
 
 Work is isolated under
-`D:/ArgenLARP-builds/native-perf-20261211/continuation-r3`. Product branch:
+`<build-root>/native-perf-20261211/continuation-r3`. Product branch:
 `perf/native-evidence-cycle-20261211-r3`. Derived runtime branch:
 `perf/native-evidence-runtime-20261211-r3`. Source identities, unstaged/index
 diffs, initial process inventory, original configuration hashes, hardware and

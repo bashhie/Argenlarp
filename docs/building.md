@@ -12,11 +12,11 @@ Para compilar el snapshot incluido en el ZIP sin historial Git, usá
 [BUILD_FROM_SOURCE.md](../BUILD_FROM_SOURCE.md).
 
 ```powershell
-python tools/prepare-vodka-f10.py D:/ArgenLARP-builds/derived
-python tools/vodka-native.py verify-derived --worktree D:/ArgenLARP-builds/derived
-./tools/build-argenlarp-runtime.ps1 -Worktree D:/ArgenLARP-builds/derived -TargetDir D:/ArgenLARP-builds/runtime-target
-python tools/vodka-native.py stage-runtime --worktree D:/ArgenLARP-builds/derived --payload D:/ArgenLARP-builds/runtime-target/x86_64-pc-windows-msvc/release --dependencies D:/ArgenLARP-dependencies --output D:/ArgenLARP-candidate/runtime
-./tools/build-vodka-launcher.ps1 -RuntimeDirectory D:/ArgenLARP-candidate/runtime
+python tools/prepare-vodka-f10.py build/derived
+python tools/vodka-native.py verify-derived --worktree build/derived
+./tools/build-argenlarp-runtime.ps1 -Worktree build/derived -TargetDir build/runtime-target
+python tools/vodka-native.py stage-runtime --worktree build/derived --payload build/runtime-target/x86_64-pc-windows-msvc/release --dependencies build/dependencies --output build/candidate/runtime
+./tools/build-vodka-launcher.ps1 -RuntimeDirectory build/candidate/runtime
 ```
 
 El target derivado es `--bin argenlarp`, paquete Cargo `larp`. Se usan

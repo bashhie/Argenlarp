@@ -16,7 +16,7 @@ hashes every integration input. The official upstream checkout remains read-only
 
 Previous integration sources, patch, provenance, generator, derived diff and
 executable identity were preserved under
-`C:/Users/Nico/AppData/Local/Temp/opencode/argenlarp-ui-validation-20261211-r1/before`.
+`<validation-root>/argenlarp-ui-validation-20261211-r1/before`.
 Previous executable/build directories remain in place. New runtime and launcher
 builds use separate output directories, with copied compiler caches.
 
@@ -66,7 +66,9 @@ ultrawide output fixture use a temporary file on Windows.
 ## Execution records
 
 Evidence directory:
-`C:/Users/Nico/AppData/Local/Temp/opencode/argenlarp-ui-validation-20261211-r1`.
+`<validation-root>/argenlarp-ui-validation-20261211-r1`.
+Here `<validation-root>` is the external evidence directory chosen by the
+builder; its machine-specific location is intentionally not published.
 Logs from failed or interrupted attempts are retained alongside later executions.
 They are not counted as successful runs.
 

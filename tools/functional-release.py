@@ -130,11 +130,19 @@ def package(args):
     build=json.loads(args.launcher_record.read_text(encoding="utf-8-sig"))
     for k,value in [("runtime_sha256",manifest["runtime_sha256"]),("runtime_manifest_sha256",sha(args.runtime/"runtime-manifest.json")),("launcher_sha256",sha(args.launcher)),("runtime_source_tree",manifest["source_tree"]),("runtime_source_commit",manifest["source_commit"])]:
         if build[k]!=value: raise ValueError(f"Pair mismatch: {k}")
+    # The original signed-off build record remains outside the package; its
+    # output location is not part of the public binary identity.
+    build.pop("target",None)
     validation=json.loads(args.validation.read_text(encoding="utf-8-sig"))
     validate_pair(validation,manifest,build,args.allow_unverified_candidate)
+    if git(ROOT,"status","--porcelain","--untracked-files=all"):
+        raise ValueError("Commit release inputs before packaging")
+    product_commit=git(ROOT,"rev-parse","HEAD")
+    product_tree=git(ROOT,"rev-parse","HEAD^{tree}")
     args.output.mkdir(parents=True)
     results={}
     source_filter=module(ROOT/"tools/package-release.py").relative_safe
+    privacy=module(ROOT/"tools/release-privacy.py")
     for kind in ["Release","Developer"]:
         directory=args.output/kind;directory.mkdir()
         shutil.copy2(args.launcher,directory/"argenlarp-launcher.exe")
@@ -142,10 +150,8 @@ def package(args):
         for name in ["README.md","RELEASE_NOTES.md","CHANGELOG.md","V2_COMPARISON.md","F9_FUNCTIONALITY.md","F10_GRAPHICS_CENTER.md","RESOLUTION_FIX.md","DLSS_INTEGRATION.md","NVIDIA_PERFORMANCE_REPORT.md","WHISKEY_INTEGRATION.md","CACHE_PRESERVATION_REPORT.md","BUILD_VALIDATION.md","THIRD_PARTY_NOTICES.md","LICENSE","V3_RELEASE_NOTES.md","V2_VS_V3_COMPARISON.md","V3_PERFORMANCE_REPORT.md","V3_PIPELINE_REPORT.md","V3_BUILD_VALIDATION.md","V3_KNOWN_LIMITATIONS.md","INSTALL-V3.md","PIPELINE_PRECOMPILATION_BEFORE_AFTER.csv"]:
             source=ROOT/name
             if not source.is_file(): raise ValueError(f"Required release document missing: {name}")
-            # Product prose may describe local evidence; do not distribute the
-            # build account's profile or an absolute user-selected installation.
             text=source.read_text(encoding="utf-8")
-            text=re.sub(r"[A-Z]:[\\/]Users[\\/][^\s`'\"<>]+","<local-evidence-path>",text,flags=re.I)
+            privacy.check_payload(name,text.encode(),[str(ROOT.parent)])
             (directory/name).write_text(text,encoding="utf-8")
         config=directory/"config";config.mkdir()
         shutil.copytree(ROOT/"licenses",directory/"licenses")
@@ -157,6 +163,7 @@ def package(args):
         write(directory/"VALIDATION.json",validation)
         write(directory/"VERSION-MANIFEST.json",dict(product="ArgenLARP",package_version=VERSION,
             runtime_cli_version=RUNTIME_VERSION,release_ready=validation.get("status")=="VERIFIED IN GAME",
+            product_commit=product_commit,product_tree=product_tree,
             runtime=manifest,launcher=build,validation=validation))
         if kind=="Developer":
             source=directory/"source";source.mkdir()
@@ -168,9 +175,7 @@ def package(args):
                     p=root/name
                     if not source_filter(name) or not p.is_file(): continue
                     data=p.read_bytes()
-                    if str(Path.home()).encode().lower() in data.lower() and p.suffix in {".md",".txt"}:
-                        data=re.sub(rb"[A-Z]:[\\/]Users[\\/][^\s`'\"<>]+",b"<local-evidence-path>",data,flags=re.I)
-                    if str(Path.home()).encode().lower() in data.lower(): raise ValueError(f"Source contains user profile: {name}")
+                    privacy.check_payload("source/"+prefix+"/"+name,data,[str(ROOT.parent)])
                     dest=source/prefix/name;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(data)
             if args.symbols: shutil.copy2(args.symbols,directory/"argenlarp.pdb")
             if args.launcher_symbols: shutil.copy2(args.launcher_symbols,directory/"argenlarp-launcher.pdb")
@@ -181,6 +186,8 @@ def package(args):
         if kind=="Release":
             (directory/"CORRESPONDING-SOURCE.txt").write_text("Corresponding source, build scripts and symbols are in ArgenLARP-V3-Developer.zip, distributed alongside this archive. Preserve both archives when redistributing. Product repository: https://github.com/bashhie/Argenlarp\n",encoding="utf-8")
         files=inventory(directory)
+        for name in files:
+            privacy.check_payload(name,(directory/name).read_bytes(),[str(ROOT.parent)])
         write(directory/"FILE-MANIFEST.json",files)
         files=inventory(directory)
         (directory/"SHA256SUMS.txt").write_text("".join(f"{v['sha256']}  {n}\n" for n,v in sorted(files.items())),encoding="utf-8")

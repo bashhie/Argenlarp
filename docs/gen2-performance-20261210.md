@@ -10,10 +10,10 @@ six execution subsystems, not completion of the entire performance backlog.
   processes, existing artifacts, hardware and previous logs were inspected.
   The index was empty. The preserved starting tree had 290 modified/new files.
 - The earlier 277-file snapshot exists at
-  `C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-v052-20261210`.
+  `<validation-root>/argenlarp-v052-20261210`.
   The additional preservation snapshot, SHA-256 manifest, diffs, benchmark
   harnesses and verification logs for this continuation are at
-  `C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-gen2-sol-20261210-185348`.
+  `<validation-root>/argenlarp-gen2-sol-20261210-185348`.
 - GitHub's latest VODKA release and default-branch head were checked directly:
   [v0.5.2, `9ce1d887eb00ee79cb7f100540f69634b7e74a04`](https://github.com/skuza-oss/vodka/releases/tag/v0.5.2).
   Its deferred recording, owned pins/uploads, bounded PSO publication, shared

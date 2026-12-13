@@ -11,7 +11,10 @@ assert.ok(folder && evidence)
 const launcher = path.join(folder, 'argenlarp-launcher.exe')
 const runtime = path.join(folder, 'runtime/argenlarp.exe')
 const cleanPath = (p) => path.resolve(p.replace(/^\\\\\?\\/, '')).toLowerCase()
-const sha = async (file) => createHash('sha256').update(await readFile(file)).digest('hex')
+const sha = async (file) =>
+  createHash('sha256')
+    .update(await readFile(file))
+    .digest('hex')
 const manifest = JSON.parse(await readFile(path.join(folder, 'runtime/runtime-manifest.json'), 'utf8'))
 assert.equal(await sha(runtime), manifest.runtime_sha256)
 assert.equal(manifest.runtime_executable, 'argenlarp.exe')
@@ -24,25 +27,34 @@ for (const key of Object.keys(process.env)) {
 }
 const home = path.join(evidence, 'isolated launcher preferences')
 const report = {
-  scope: 'Production launcher discovery, dependency verification, real runtime config child and relaunch; no gameplay',
-  launcherSha256: await sha(launcher), runtimeSha256: await sha(runtime), generations: [],
+  scope:
+    'Production launcher discovery, dependency verification, real runtime config child and relaunch; no gameplay',
+  launcherSha256: await sha(launcher),
+  runtimeSha256: await sha(runtime),
+  generations: [],
 }
 for (let generation = 0; generation < 2; generation++) {
   const native = await launchWebview(launcher, home)
   try {
-    const invoke = (command, args = {}) => native.page.evaluate(
-      async ({ command, args }) => {
-        try {
-          return await window.__TAURI_INTERNALS__.invoke(command, args)
-        } catch (error) {
-          throw new Error(`${command}: ${error?.message ?? JSON.stringify(error)}`)
-        }
-      }, { command, args },
-    )
+    const invoke = (command, args = {}) =>
+      native.page.evaluate(
+        async ({ command, args }) => {
+          try {
+            return await window.__TAURI_INTERNALS__.invoke(command, args)
+          } catch (error) {
+            throw new Error(`${command}: ${error?.message ?? JSON.stringify(error)}`)
+          }
+        },
+        { command, args },
+      )
     const bootstrap = await invoke('bootstrap')
     assert.equal(bootstrap.appVersion, '2.0.0-rc.1')
     const config = bootstrap.config
-    assert.equal(cleanPath(config.paths.larpExe), cleanPath(runtime), 'Portable discovery must find the adjacent runtime')
+    assert.equal(
+      cleanPath(config.paths.larpExe),
+      cleanPath(runtime),
+      'Portable discovery must find the adjacent runtime',
+    )
     config.paths.dataDir = path.join(evidence, 'isolated runtime data')
     config.paths.cacheDir = path.join(evidence, 'isolated runtime cache')
     config.paths.gameDir = emptyGame
@@ -54,7 +66,10 @@ for (let generation = 0; generation < 2; generation++) {
     await invoke('save_config', { config })
     const preview = await invoke('preview_launch', { config, kind: 'inspect' })
     assert.equal(cleanPath(preview.executable), cleanPath(runtime))
-    assert.equal(cleanPath(preview.working_directory ?? preview.workingDirectory), cleanPath(path.dirname(runtime)))
+    assert.equal(
+      cleanPath(preview.working_directory ?? preview.workingDirectory),
+      cleanPath(path.dirname(runtime)),
+    )
     assert.deepEqual(preview.arguments, ['config'])
     await invoke('start_process', { config, kind: 'inspect' })
     let status

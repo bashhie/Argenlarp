@@ -78,7 +78,7 @@ game files, saves, or user caches were deleted or overwritten by these checks.
 Run from the delivery worktree's `launcher` directory:
 
 ```powershell
-$env:CARGO_TARGET_DIR = 'C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-advanced-cargo-target'
+$env:CARGO_TARGET_DIR = Join-Path $env:TEMP 'argenlarp-advanced-cargo-target'
 pnpm assets
 pnpm format:check
 pnpm lint
@@ -113,7 +113,7 @@ suite passed when run sequentially. No remaining owned process was found after
 those runs. Native suites that use shared desktop dialogs should run sequentially.
 
 Installer lifecycle evidence:
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-final-installer-r1\result.json`.
+`<validation-root>/argenlarp-final-installer-r1/result.json`.
 All five lifecycle checks passed; main executable bytes matched production.
 The separately named smoke bundle only changes installer registration/shortcut
 identity, and keeps the production executable and uninstall hook. All four
@@ -121,7 +121,7 @@ installer/uninstaller commands exited 0, including `/DELETEAPPDATA`; data and
 unrelated sentinels were preserved. An initial concurrent bundling attempt hit
 Windows error 32 while the executable was open; sequential bundling succeeded.
 The final lifecycle rerun passed all five checks at
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-final-installer-r3\result.json`.
+`<validation-root>/argenlarp-final-installer-r3/result.json`.
 This compares installed bytes to executable SHA-256 `7a72cac9498149a2622ed0c2b6b570d8d706e25a0d85807f13983d1686624911`,
 checks that production test observers are absent and reads the real native window
 title. The partial concurrent rerun used
@@ -129,12 +129,12 @@ only its own smoke identity; its installer was subsequently uninstalled with
 exit code 0 while retaining sentinels.
 
 Real core contract evidence:
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-final-real-contract-r1\real-contract.json`.
+`<validation-root>/argenlarp-final-real-contract-r1/real-contract.json`.
 Runtime version: `larp 0.1.0`. Core SHA-256:
 `72f88260795f713f470ee012be0e689ca18ac927fd0460bcc0b7b2213677ff66`.
 Only a copied executable and synthetic manifest were used; no game archives read.
 The final core contract also passed at
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-final-real-contract-r2\real-contract.json`.
+`<validation-root>/argenlarp-final-real-contract-r2/real-contract.json`.
 
 Packaging initially rejected the standard x86 NSIS bootstrapper. The package
 script now validates the launcher as AMD64 and the NSIS bootstrapper separately;
@@ -152,13 +152,13 @@ Source inventory SHA-256:
 `8b898ab40653a051ba8d591c4625723fc21c0df978a70c1b194c7d0b7e2ec849` (84 corresponding source/build files).
 
 Executable:
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-advanced-cargo-target\release\argenlarp-launcher.exe`
+`<validation-root>/argenlarp-advanced-cargo-target/release/argenlarp-launcher.exe`
 
 Executable SHA-256:
 `7a72cac9498149a2622ed0c2b6b570d8d706e25a0d85807f13983d1686624911`.
 
 NSIS installer:
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-advanced-cargo-target\release\bundle\nsis\ArgenLARP V1_1.0.0_x64-setup.exe`
+`<validation-root>/argenlarp-advanced-cargo-target/release/bundle/nsis/ArgenLARP V1_1.0.0_x64-setup.exe`
 
 Installer SHA-256:
 `99d7ce1ad8f21724ae9ca76a480108732912f2605d0140831b83cd673cdf1eaa`.
@@ -166,7 +166,7 @@ Installer SHA-256:
 Launch directly, from any PowerShell working directory:
 
 ```powershell
-& 'C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-advanced-cargo-target\release\argenlarp-launcher.exe'
+& (Join-Path $env:CARGO_TARGET_DIR 'release/argenlarp-launcher.exe')
 ```
 
 ## Automated evidence
@@ -187,12 +187,12 @@ are third-party text and are not adopted as evidence of this build's gameplay.
 Exact native regression invocation, from `launcher/`:
 
 ```powershell
-$env:ARGENLARP_TEST_EXE = 'C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-advanced-cargo-target\debug\argenlarp-launcher.exe'
-$env:ARGENLARP_TEST_HOME = 'C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-final-regression-r3'
+$env:ARGENLARP_TEST_EXE = Join-Path $env:CARGO_TARGET_DIR 'debug/argenlarp-launcher.exe'
+$env:ARGENLARP_TEST_HOME = Join-Path $env:TEMP 'argenlarp-final-regression-r3'
 $env:ARGENLARP_TEST_OUTPUT = 'test-results/final-regression-r3'
 $env:ARGENLARP_TEST_DOWNLOAD = '1'
 $env:ARGENLARP_TEST_SDL = '1'
-$env:ARGENLARP_VERIFIED_DLSS = 'C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-advanced-regression-r2\packages\d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e'
+$env:ARGENLARP_VERIFIED_DLSS = Join-Path $env:TEMP 'argenlarp-advanced-regression-r2/packages/d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e'
 node tests/desktop.mjs
 ```
 
@@ -202,7 +202,7 @@ requires a new `ARGENLARP_TEST_HOME` (the tests deliberately refuse reuse).
 ## Delivered files
 
 Package directory:
-`C:\Users\Nico\Downloads\larp-workspaces\argenlarp-advanced-launcher-20261210\launcher\artifacts\ArgenLARP-Advanced-1.0.0-8b898ab40653`.
+`launcher/artifacts/ArgenLARP-Advanced-1.0.0-8b898ab40653`.
 
 - `portable\argenlarp-launcher.exe` — actual release executable.
 - `installer\ArgenLARP V1_1.0.0_x64-setup.exe` — actual per-user installer.
@@ -210,14 +210,14 @@ Package directory:
 - `manifest.json`, `SHA256SUMS.txt`, `README.txt`, `VALIDATION.md`.
 
 ZIP:
-`C:\Users\Nico\Downloads\larp-workspaces\argenlarp-advanced-launcher-20261210\launcher\artifacts\ArgenLARP-Advanced-1.0.0-8b898ab40653.zip`.
+`launcher/artifacts/ArgenLARP-Advanced-1.0.0-8b898ab40653.zip`.
 Its final SHA-256 is in the adjacent `.zip.sha256` file; the validation document
 does not embed its enclosing archive's checksum.
 
 Launch the delivered portable binary:
 
 ```powershell
-& 'C:\Users\Nico\Downloads\larp-workspaces\argenlarp-advanced-launcher-20261210\launcher\artifacts\ArgenLARP-Advanced-1.0.0-8b898ab40653\portable\argenlarp-launcher.exe'
+& './artifacts/ArgenLARP-Advanced-1.0.0-8b898ab40653/portable/argenlarp-launcher.exe'
 ```
 
 Archive verification independently checks CRCs, every SHA256SUMS member, manifest
@@ -240,6 +240,6 @@ confirmed child/WebView2 cleanup.
 
 VERIFIED: that exact extracted executable started the actual `larp 0.1.0` core's
 `config` command, captured output and recorded exit 0. Evidence:
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-final-packaged-core-r1\real-contract.json`.
+`<validation-root>/argenlarp-final-packaged-core-r1/real-contract.json`.
 Its executable bytes match the delivered portable application and final build
 stamp. Core/gameplay effects remain unverified. No new commits were created.

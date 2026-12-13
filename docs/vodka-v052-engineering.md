@@ -10,7 +10,7 @@ The checkout already contained substantial uncommitted interface, renderer,
 shader, decoder and cache work. It was preserved. A byte-for-byte initial
 snapshot of 277 modified/new files, the Git diff and a formatting-normalized
 review are retained outside the repository under
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-v052-20261210`.
+`<validation-root>/argenlarp-v052-20261210`.
 Other sessions were also building and modifying this shared workspace; validation
 describes the combined checkout, not an isolated upstream merge.
 

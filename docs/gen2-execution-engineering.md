@@ -7,7 +7,7 @@ the default, shader outputs, provider settings, caches and user data.
 Base: `feat/argenlarp-runtime-center`,
 `73bf4ab2060b9b1b0f05a7a65ff1d315be9ab6a0`.
 The initial 288 modified/untracked files and both Git diffs were copied to
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-gen2-20261210-184623`.
+`<validation-root>/argenlarp-gen2-20261210-184623`.
 The earlier 277-file snapshot was also found at the path recorded in
 [the VODKA continuation](vodka-v052-engineering.md).
 

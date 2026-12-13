@@ -1,5 +1,10 @@
 # V3 build and package validation
 
+Release-completion follow-up: see [the portable packaging procedure](docs/v3-release-completion.md).
+The results and binary identities below describe the preserved engineering pair.
+The public-path rebuild is identified by the regenerated `VERSION-MANIFEST.json`,
+build records and independent archive report accompanying the current ZIPs.
+
 Product: **ArgenLARP V3 3.0.0-rc.1**. Runtime:
 `argenlarp 3.0.0-rc.1+vodka.0.7.0`, VODKA pin
 `ad61e45734ef790fe2de3f16e425eb566e48fc2d`. The original foundation patch stays
@@ -47,9 +52,9 @@ commands. Developer source, diagnostics, reports and symbols accompany the
 same pair. Optional NVIDIA libraries are explicit publisher prerequisites;
 their absence from the archive is documented in `INSTALL-V3.md`.
 
-Final Release runtime SHA-256:
+Preserved engineering runtime SHA-256:
 `b7452eb69073fe11f52983382602bfdd4d1023f0abc69d6d4e3718592e10f1d4`.
-Final matched launcher SHA-256:
+Preserved engineering matched launcher SHA-256:
 `1309a28dd9045e7f2f12325f2396b40408e17ff33651b54f44853552c77f9c22`.
 Runtime source tree: `fca888cee80698939c9e2988e4292b30e570f1bf`.
 Renderer patch: `57f2bd64141aae78ed262f67e1e6639e0a7c56ea35f815b4d17ca5099745b98f`.

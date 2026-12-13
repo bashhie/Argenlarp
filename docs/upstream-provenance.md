@@ -13,7 +13,7 @@
 The required Git clone was performed directly into the workstation's existing
 runtime workspace:
 
-`C:\Users\Nico\Downloads\GrandTheftAuto\D3D12\upstream\vodka`
+`<runtime-workspace>/upstream/vodka`
 
 That path is a runtime folder rather than a Git product checkout, so the
 primary ArgenLARP source remains in the Git repository under
@@ -61,7 +61,7 @@ legal attribution, source comments, migration code, and provenance records.
 
 Before integration work, the existing dirty tree was copied to:
 
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-vodka-integration-20261210`
+`<validation-root>/argenlarp-vodka-integration-20261210`
 
 The snapshot contains the initial binary diff, status, and hashes for the
 407 modified or untracked product files. No reset, checkout, broad deletion,

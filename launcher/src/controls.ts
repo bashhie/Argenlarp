@@ -98,7 +98,11 @@ export const launchSelects: {
     key: 'preparationMode',
     label: 'Pipeline preparation',
     help: 'Full prepares the maximum useful workload; Balanced prioritizes compute and previously drawn graphics; Fast translates only. Memory limits still apply.',
-    options: [['balanced', 'Balanced'], ['full', 'Full'], ['fast', 'Fast']],
+    options: [
+      ['balanced', 'Balanced'],
+      ['full', 'Full'],
+      ['fast', 'Fast'],
+    ],
   },
   {
     key: 'recordingMode',

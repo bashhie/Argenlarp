@@ -217,9 +217,19 @@ export function workspaceController(ctx: Context) {
       switch (name) {
         case 'inspect-mods': {
           await ctx.task('Inspecting installed components…', async () => {
-            const result = await api<{ components: { name: string; kind: string; enabled: boolean; conflict: boolean }[]; warnings: string[] }>('mod_inventory', { config: s.config })
+            const result = await api<{
+              components: { name: string; kind: string; enabled: boolean; conflict: boolean }[]
+              warnings: string[]
+            }>('mod_inventory', { config: s.config })
             const view = document.querySelector('#mods-inventory')
-            if (view) view.innerHTML = result.components.map((c) => `<p><strong>${e(c.name)}</strong> · ${e(c.kind)} · ${c.enabled ? 'Enabled' : 'Disabled'}${c.conflict ? ' · CONFLICT: duplicate name' : ''}</p>`).join('') + result.warnings.map((w) => `<p>${e(w)}</p>`).join('')
+            if (view)
+              view.innerHTML =
+                result.components
+                  .map(
+                    (c) =>
+                      `<p><strong>${e(c.name)}</strong> · ${e(c.kind)} · ${c.enabled ? 'Enabled' : 'Disabled'}${c.conflict ? ' · CONFLICT: duplicate name' : ''}</p>`,
+                  )
+                  .join('') + result.warnings.map((w) => `<p>${e(w)}</p>`).join('')
           })
           return true
         }

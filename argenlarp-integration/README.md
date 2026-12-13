@@ -33,10 +33,10 @@ DXC, Python, Node and pnpm installed:
 ```powershell
 git clone https://github.com/skuza-oss/vodka.git upstream/vodka
 git -C upstream/vodka checkout --detach 901ec6ca149c3440dbd732abfc98f64d00438ffe
-git -C upstream/vodka worktree add --detach D:/ArgenLARP-builds/derived 901ec6ca149c3440dbd732abfc98f64d00438ffe
-python tools/prepare-vodka-f10.py D:/ArgenLARP-builds/derived
-python tools/vodka-native.py verify-derived --worktree D:/ArgenLARP-builds/derived
-./tools/build-argenlarp-runtime.ps1 -Worktree D:/ArgenLARP-builds/derived -TargetDir D:/ArgenLARP-builds/runtime-target
+git -C upstream/vodka worktree add --detach ../../build/derived 901ec6ca149c3440dbd732abfc98f64d00438ffe
+python tools/prepare-vodka-f10.py build/derived
+python tools/vodka-native.py verify-derived --worktree build/derived
+./tools/build-argenlarp-runtime.ps1 -Worktree build/derived -TargetDir build/runtime-target
 ```
 
 Alternatively, apply `argenlarp-runtime.patch` with `git apply` in a clean,
@@ -52,8 +52,8 @@ Prepare pinned supporting libraries using upstream's `scripts/get-runtimes.ps1`
 in a separate dependency folder, then stage them with the matching shaders:
 
 ```powershell
-python tools/vodka-native.py stage-runtime --worktree D:/ArgenLARP-builds/derived --payload D:/ArgenLARP-builds/runtime-target/x86_64-pc-windows-msvc/release --dependencies D:/ArgenLARP-dependencies --output D:/ArgenLARP-candidate/runtime
-./tools/build-vodka-launcher.ps1 -RuntimeDirectory D:/ArgenLARP-candidate/runtime
+python tools/vodka-native.py stage-runtime --worktree build/derived --payload build/runtime-target/x86_64-pc-windows-msvc/release --dependencies build/dependencies --output build/candidate/runtime
+./tools/build-vodka-launcher.ps1 -RuntimeDirectory build/candidate/runtime
 ```
 
 The launcher remains `argenlarp-launcher.exe`. It embeds the approved runtime

@@ -254,7 +254,7 @@ does not measure native pipeline creation, translation wall time, GPU execution
 time, driver register allocation/occupancy, VRAM at 8 GiB, FPS or p99 frame time.
 
 Evidence is outside the repository at
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-low-level-20261208`:
+`<validation-root>/argenlarp-low-level-20261208`:
 before/after Rust assembly and LLVM IR, release-crate extracts, clamp DXBC
 disassembly, the A/B source and CSV, hardware log, and build/test logs. No
 generated binary, game asset or DLL was added to the repository. No PR, issue,

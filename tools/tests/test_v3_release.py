@@ -3,8 +3,10 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +20,91 @@ def load(name):
 
 
 class V3ReleaseTests(unittest.TestCase):
+    def test_private_paths_rejected_in_all_payload_encodings_and_binary_types(self):
+        privacy = load("release-privacy")
+        profile = "C:" + "/Users/" + "release-builder"
+        spellings = [profile + "/private/evidence", (profile + "/private/evidence").replace("/", "\\"),
+            (profile + "/private/evidence").replace("/", "\\\\")]
+        with patch.object(privacy.Path, "home", return_value=Path(profile)):
+            for name in ["docs/validation.md", "reports/build.json", "runtime/argenlarp.exe", "argenlarp.pdb"]:
+                for spelling in spellings:
+                    for encoding in ["utf-8", "utf-16le", "utf-16be"]:
+                        with self.subTest(name=name, encoding=encoding, spelling=spelling):
+                            with self.assertRaisesRegex(ValueError, "Private builder path"):
+                                privacy.check_payload(name, spelling.encode(encoding))
+
+    def test_privacy_checks_preserve_public_runtime_paths_and_explicit_fixtures(self):
+        privacy = load("release-privacy")
+        for value in ["C:/Windows/System32", "C:/Program Files/ArgenLARP", "%LOCALAPPDATA%/ArgenLARP",
+                      "<validation-root>/historical-evidence", "https://github.com/bashhie/Argenlarp", "https://users/example/log", "/home/*|/usr/*"]:
+            privacy.check_payload("docs/build.md", value.encode())
+        privacy.check_payload("source/product/tools/measure/tests/fixture.py", b"C:/Users/Alice/fixture")
+        with self.assertRaisesRegex(ValueError, "Private user"):
+            privacy.check_payload("reports/validation.json", b"C:/Users/Alice/private")
+        with self.assertRaisesRegex(ValueError, "Private builder"):
+            privacy.check_payload("reports/validation.json", b"D:/builder/private/report", ["D:/builder"])
+
+    def test_independent_verifier_rejects_private_document_before_extraction(self):
+        verifier = load("verify-v3")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "private.zip"
+            with zipfile.ZipFile(archive, "x") as z:
+                z.writestr("ArgenLARP/source/product/docs/validation.md", str(Path.home()).replace("\\", "/") + "/private-evidence")
+            with self.assertRaisesRegex(ValueError, "Private builder path"):
+                verifier.verify(archive, root / "extracted", True)
+            self.assertFalse((root / "extracted/ArgenLARP").exists())
+
+    def test_independent_verifier_rejects_special_and_linked_entries(self):
+        verifier = load("verify-v3")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for mode in [0o120777, 0o010644]:
+                archive = root / (str(mode) + ".zip")
+                with zipfile.ZipFile(archive, "x") as z:
+                    entry = zipfile.ZipInfo("ArgenLARP/link")
+                    entry.create_system = 3
+                    entry.external_attr = mode << 16
+                    z.writestr(entry, b"outside")
+                with self.assertRaisesRegex(ValueError, "Invalid member"):
+                    verifier.verify(archive, root / str(mode), False)
+
+    def test_packaged_source_has_no_private_builder_locations(self):
+        privacy = load("release-privacy")
+        release = load("package-release")
+        for path in release.source_paths():
+            name = path.relative_to(ROOT).as_posix()
+            with self.subTest(path=name):
+                privacy.check_payload("source/product/" + name, path.read_bytes(), [str(ROOT.parent)])
+
+    def test_privacy_scan_rejects_credentials_in_metadata(self):
+        privacy = load("release-privacy")
+        samples = [b"ghp_" + b"A" * 36, b"-----BEGIN " + b"OPENSSH PRIVATE KEY-----",
+            b"https://builder:" + b"secret@example.invalid/package"]
+        for sample in samples:
+            with self.assertRaisesRegex(ValueError, "Credential material"):
+                privacy.check_payload("reports/build.json", sample)
+
+    def test_candidate_source_comparison_rejects_missing_and_changed_files(self):
+        verifier = load("verify-v3")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+            (repo / "document.md").write_text("candidate evidence\n")
+            subprocess.run(["git", "add", "document.md"], cwd=repo, check=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "fixture"], cwd=repo, check=True)
+            source = root / "source"
+            source.mkdir()
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                verifier.verify_product_source(source, repo, "HEAD")
+            (source / "document.md").write_text("candidate evidence\n")
+            self.assertEqual(verifier.verify_product_source(source, repo, "HEAD"), 1)
+            (source / "document.md").write_text("changed evidence\n")
+            with self.assertRaisesRegex(ValueError, "differs"):
+                verifier.verify_product_source(source, repo, "HEAD")
+
     def test_pipeline_evidence_separates_generic_checks_from_actual_cache_hits(self):
         benchmark = load("v3-benchmark")
         generic = "timing wall_ms=250 shader_worker_ms=80 pipeline_worker_ms=100\nprepared 10/10 shaders (10 cached, 0 newly translated, 8 pipelines, 0 skipped)"

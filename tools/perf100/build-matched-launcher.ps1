@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$RuntimeDirectory,
     [Parameter(Mandatory=$true)][string]$TargetDirectory,
-    [Parameter(Mandatory=$true)][string]$OutputRecord
+    [Parameter(Mandatory=$true)][string]$OutputRecord,
+    [switch]$PublicPaths
 )
 $ErrorActionPreference='Stop'
 $product=Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -38,7 +39,7 @@ if($status){throw 'Commit the launcher source and build helper before producing 
 $commit=(& git -C $product rev-parse HEAD).Trim()
 $tree=(& git -C $product rev-parse 'HEAD^{tree}').Trim()
 $previous=@{}
-foreach($key in @('CARGO_TARGET_DIR','ARGENLARP_VODKA_SHA256','ARGENLARP_VODKA_MANIFEST_SHA256','ARGENLARP_RUNTIME_SOURCE_COMMIT','ARGENLARP_RUNTIME_SOURCE_TREE')){
+foreach($key in @('CARGO_TARGET_DIR','ARGENLARP_VODKA_SHA256','ARGENLARP_VODKA_MANIFEST_SHA256','ARGENLARP_RUNTIME_SOURCE_COMMIT','ARGENLARP_RUNTIME_SOURCE_TREE','CARGO_ENCODED_RUSTFLAGS','RUSTFLAGS','CL')){
     $previous[$key]=[Environment]::GetEnvironmentVariable($key,'Process')
 }
 $target=[IO.Path]::GetFullPath($TargetDirectory)
@@ -59,6 +60,18 @@ foreach($pair in @{
     [Environment]::SetEnvironmentVariable($pair.Key,$pair.Value,'Process')
 }
 $started=[DateTimeOffset]::UtcNow.ToString('o')
+if($PublicPaths){
+    $profileRoot=[Environment]::GetFolderPath('UserProfile')
+    $flags=@()
+    foreach($mapping in @(@($profileRoot,'/builder'),@($product,'/source/product'),@($target,'/build/launcher'))){
+        $flags+='--remap-path-prefix='+$mapping[0]+'='+$mapping[1]
+        $flags+='--remap-path-prefix='+$mapping[0].Replace('\','/')+'='+$mapping[1]
+    }
+    $flags+='-Clink-arg=/PDBALTPATH:%_PDB%'
+    $env:RUSTFLAGS=$null
+    $env:CARGO_ENCODED_RUSTFLAGS=$flags -join [char]31
+    $env:CL=($env:CL+' /pathmap:'+$profileRoot+'=/builder /pathmap:'+$target+'=/build/launcher').Trim()
+}
 Push-Location -LiteralPath $launcher
 try{
     $ErrorActionPreference='Continue'
@@ -78,6 +91,6 @@ if((& git -C $product rev-parse HEAD).Trim() -ne $commit -or (& git -C $product 
 }
 $exe=Join-Path $target 'release/argenlarp-launcher.exe'
 if(-not (Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Tauri did not produce argenlarp-launcher.exe'}
-$buildId=[ordered]@{status='TESTED';launcher='argenlarp-launcher.exe';launcher_sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant();launcher_source_commit=$commit;launcher_source_tree=$tree;runtime_source_commit=$manifest.source_commit;runtime_source_tree=$manifest.source_tree;runtime_sha256=$manifest.runtime_sha256;runtime_manifest_sha256=$manifestHash;target=$target;bundle_created=$false;started_utc=$started;finished_utc=[DateTimeOffset]::UtcNow.ToString('o')}
+$buildId=[ordered]@{status='TESTED';launcher='argenlarp-launcher.exe';launcher_sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant();launcher_source_commit=$commit;launcher_source_tree=$tree;runtime_source_commit=$manifest.source_commit;runtime_source_tree=$manifest.source_tree;runtime_sha256=$manifest.runtime_sha256;runtime_manifest_sha256=$manifestHash;target=$target;public_paths=[bool]$PublicPaths;bundle_created=$false;started_utc=$started;finished_utc=[DateTimeOffset]::UtcNow.ToString('o')}
 $buildId|ConvertTo-Json|Set-Content -LiteralPath $record -Encoding utf8
 Write-Output ($buildId|ConvertTo-Json -Compress)

@@ -7,7 +7,7 @@ limit has been established by this cycle. This record supplements the inherited
 ## Source and preservation
 
 The implementation target is the separate derived runtime at
-`D:/ArgenLARP-builds/native-perf-20261211/continuation-r2/runtime`, branch
+`<build-root>/native-perf-20261211/continuation-r2/runtime`, branch
 `perf/native-stage-attribution-20261211`, starting at `dfbbb9a` (complete tree
 `c38ce57101dab4cd3bae350f3820fcbba98c75dd`). It reproduces VODKA v0.5.4,
 `901ec6ca149c3440dbd732abfc98f64d00438ffe`, plus the F10 integration and inherited
@@ -21,7 +21,7 @@ caches and running baseline were retained. The F10 integration patch digest is
 `181ada1b6893b5457e3820b719612a6767b2fd78470e5437c73d964ccc5160f6`.
 
 Initial snapshots are outside Git under
-`D:/ArgenLARP-builds/native-perf-20261211/continuation-r2`. They include original
+`<build-root>/native-perf-20261211/continuation-r2`. They include original
 Git status, worktree identities, process identities, tool/patch copies and hashes.
 Original settings and launcher preferences matched their earlier recorded hashes.
 No issue, PR, package, publication or release approval is part of this work.

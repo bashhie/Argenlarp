@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Worktree,
     [Parameter(Mandatory=$true)][string]$TargetDir,
     [Parameter(Mandatory=$true)][string]$ReferenceDirectory,
-    [switch]$Candidate
+    [switch]$Candidate,
+    [switch]$PublicPaths
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -33,6 +34,20 @@ $settings = @{
     VODKA_BUILD_ID = $buildId
     ARGENLARP_PATCH_SHA256 = $port.patch_sha256
     ARGENLARP_RENDERER_PATCH_SHA256 = if ($Candidate) { $renderer.patch_sha256 } else { $null }
+}
+if ($PublicPaths) {
+    $profileRoot = [Environment]::GetFolderPath('UserProfile')
+    $mappings = @(@($profileRoot, '/builder'), @($derived, '/source/runtime'), @($target, '/build/runtime'), @($repo, '/source/product'))
+    $flags = @('-C', 'target-cpu=x86-64-v3')
+    foreach ($mapping in $mappings) {
+        $flags += '--remap-path-prefix=' + $mapping[0] + '=' + $mapping[1]
+        $flags += '--remap-path-prefix=' + $mapping[0].Replace('\', '/') + '=' + $mapping[1]
+    }
+    $flags += '-Clink-arg=/PDBALTPATH:%_PDB%'
+    $settings.RUSTFLAGS = $null
+    $settings.CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+    # C/C++ debug paths also enter PDBs through allocator dependencies.
+    $settings.CL = ($env:CL + ' /pathmap:' + $profileRoot + '=/builder /pathmap:' + $derived + '=/source/runtime /pathmap:' + $target + '=/build/runtime').Trim()
 }
 $previous = @{}
 $started = [DateTimeOffset]::UtcNow.ToString('o')
@@ -72,6 +87,7 @@ if ($Candidate -and -not $text.Contains("ARGENLARP-RENDERER:$($renderer.patch_sh
     runtime_binary_is_pristine = $false; f10_integration = $true; build_id = $buildId
     renderer_patch_sha256 = if ($Candidate) { $renderer.patch_sha256 } else { $null }
     profile = 'release'; architecture = 'x86_64-pc-windows-msvc'; target_cpu = 'x86-64-v3'; lto = 'fat'; codegen_units = 1
+    public_paths = [bool]$PublicPaths
     cli_version = $version; exit_code = 0; started_utc = $started; finished_utc = [DateTimeOffset]::UtcNow.ToString('o')
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path (Split-Path -Parent $exe) 'argenlarp-runtime-build.json') -Encoding utf8
 Write-Output $exe

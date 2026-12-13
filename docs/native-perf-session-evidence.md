@@ -128,8 +128,8 @@ runs, three accepted matched A/B repetitions, image comparisons, Debug Layer/GBV
 and detailed PIX/Nsight captures remain **BLOCKED**. The first instrumentation
 patch is implemented; the complete seven-family program is not complete.
 
-Evidence lives outside Git at `D:/ArgenLARP-builds/native-perf-20261211` and
-`C:/Users/Nico/AppData/Local/Temp/opencode/argenlarp-native-perf-20261211`.
+Evidence lives outside Git at `<build-root>/native-perf-20261211` and
+`<validation-root>/argenlarp-native-perf-20261211`.
 The first attempt's files are `baseline-controlled-run-1/presentmon.csv`,
 `gpu.csv`, `process-memory.json`, `workload.json` and `external-report-reviewed.json`.
 The original baseline's complete logs and exit record are under
