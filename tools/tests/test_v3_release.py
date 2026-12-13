@@ -31,6 +31,11 @@ class V3ReleaseTests(unittest.TestCase):
         self.assertEqual(row["runtime_pso_restoration_ms"], 9.1)
         self.assertEqual(row["pipeline_cache_read_ms"], 1.5)
         self.assertEqual((row["root_hits"], row["root_misses"]), (4, 1))
+        incremental = generic + "\nruntime_pso created=0 restored=0 reused=3\nruntime_pso_timing cache_read_us=125 publication_us=0 create_us=0 restore_us=0 published=0"
+        row = benchmark.parse_log(incremental)
+        self.assertEqual(row["pipeline_hits"], 0, "No driver PSO was restored")
+        self.assertEqual(row["pipeline_reused_without_creation"], 3)
+        self.assertEqual(row["pipeline_cache_read_ms"], 0.125)
 
     def test_partial_preparation_cannot_certify_a_complete_workload(self):
         benchmark = load("v3-benchmark")

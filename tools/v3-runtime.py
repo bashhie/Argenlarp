@@ -7,6 +7,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def apply(runtime):
+    if "pub(super) fn prepare_compute<T>" not in (runtime / "crates/larp-gpu/src/pipeline/blobs.rs").read_text(encoding="utf-8"):
+        raise ValueError("Apply the sealed candidate.patch first; this helper only refreshes the integrated V3 tree")
     def edit(name, before, after):
         p = runtime / name
         text = p.read_text(encoding="utf-8")
@@ -42,8 +44,9 @@ def apply(runtime):
         p.write_text(text[:start] + (ROOT / "tools/v3-compute-prepare.rs").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     edit("apps/larp/src/translate/prepare.rs", "made = Some(checks.pipeline(device, shader).is_ok());",
          "made = Some(if shader.stage == HwStage::Cs {\n                        larp_gpu::pipeline::prepare_compute_container(&bytes).is_ok()\n                    } else { checks.pipeline(device, shader).is_ok() });")
-    edit("apps/larp/src/translate/prepare.rs", "    let s = stats.into_inner().unwrap();",
-         '    larp_gpu::pipeline::save_pipeline_cache();\n    let (created, restored) = larp_gpu::pipeline::preparation_counts();\n    println!("runtime_pso  created={created} restored={restored}");\n    let s = stats.into_inner().unwrap();')
+    if "larp_gpu::pipeline::save_pipeline_cache();" not in (runtime / "apps/larp/src/translate/prepare.rs").read_text(encoding="utf-8"):
+        edit("apps/larp/src/translate/prepare.rs", "    let s = stats.into_inner().unwrap();",
+             '    larp_gpu::pipeline::save_pipeline_cache();\n    let (created, restored) = larp_gpu::pipeline::preparation_counts();\n    println!("runtime_pso  created={created} restored={restored}");\n    let s = stats.into_inner().unwrap();')
 
 
 def brand():

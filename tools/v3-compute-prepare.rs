@@ -10,8 +10,8 @@ pub fn prepare_compute_container(container: &[u8]) -> Result<(), String> {
     if translated.host.stage != larp_shader::HwStage::Cs {
         return Err("compute preparation requires a compute container".into());
     }
-    host::HostPipeline::new(&[shader], None, false)
-        .map(drop).ok_or_else(|| "gameplay compute pipeline creation failed".into())
+    let (made, reused) = blobs::prepare_compute(|| host::HostPipeline::new(&[shader], None, false));
+    if made.is_some() || reused { Ok(()) } else { Err("gameplay compute pipeline creation failed".into()) }
 }
 
 /// Actual gameplay-compatible PSO creations and successful blob restores.
@@ -20,6 +20,14 @@ pub fn preparation_counts() -> (u64, u64) {
     use std::sync::atomic::Ordering::Relaxed;
     (blobs::MADE.load(Relaxed), blobs::LOADED.load(Relaxed))
 }
+
+/// Validated scoped blobs retained without constructing a disposable host PSO.
+pub fn prepared_compute_reuse() -> u64 {
+    blobs::PREPARED_COMPUTE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Existing cumulative read/write/create/restore microseconds and write count.
+pub fn preparation_timings() -> [u64; 5] { blobs::preparation_timings() }
 
 #[cfg(test)]
 mod preparation_tests {

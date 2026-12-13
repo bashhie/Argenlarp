@@ -23,7 +23,7 @@ FIELDS = ["implementation", "cache", "profile", "repeat", "status", "shader_coun
     "preparation_wall_ms", "process_wall_ms", "peak_ram_bytes", "peak_vram_bytes", "disk_read_bytes",
     "disk_write_bytes", "first_gameplay_hitches", "worst_pipeline_frame_ms", "scan_ms", "dedup_ms", "enqueue_ms",
     "shader_compilation_ms", "dxil_validation_ms", "descriptor_preparation_ms", "pipeline_cache_read_ms", "pipeline_publication_ms",
-    "runtime_pso_creation_ms", "runtime_pso_restoration_ms", "published_pso_count", "shader_cache_lookups_note"]
+    "runtime_pso_creation_ms", "runtime_pso_restoration_ms", "published_pso_count", "shader_cache_lookups_note", "pipeline_reused_without_creation"]
 
 
 def sha(path):
@@ -104,6 +104,15 @@ def parse_log(text):
     pso = re.search(r"runtime_pso\s+created=(\d+) restored=(\d+)", text)
     if pso:
         row.update(pipeline_misses=int(pso[1]), pipeline_hits=int(pso[2]))
+    reused = re.search(r"runtime_pso\s+created=\d+ restored=\d+ reused=(\d+)", text)
+    if reused:
+        row["pipeline_reused_without_creation"] = int(reused[1])
+    timing = re.search(r"runtime_pso_timing cache_read_us=(\d+) publication_us=(\d+) create_us=(\d+) restore_us=(\d+) published=(\d+)", text)
+    if timing:
+        values = list(map(int, timing.groups()))
+        for field, value in zip(["pipeline_cache_read_ms", "pipeline_publication_ms", "runtime_pso_creation_ms", "runtime_pso_restoration_ms"], values[:4]):
+            row[field] = value / 1000
+        row["published_pso_count"] = values[4]
     for label, field in [("reads", "pipeline_cache_read_ms"), ("writes", "pipeline_publication_ms"),
                          ("create_without", "runtime_pso_creation_ms"), ("create_with_blob", "runtime_pso_restoration_ms")]:
         found = re.findall(r"\b" + label + r"=(?:compute )?(\d+) in ([\d.]+) ms", text)

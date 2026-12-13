@@ -116,17 +116,19 @@ diff --git a/apps/larp/src/translate/prepare.rs b/apps/larp/src/translate/prepar
          })?;
          let counts = scan(
              &paths,
-@@ -298,6 +311,9 @@
+@@ -298,6 +311,11 @@
          println!("prepared     0/0 shaders (no shader containers found)");
          return Ok(());
      }
 +    larp_gpu::pipeline::save_pipeline_cache();
 +    let (created, restored) = larp_gpu::pipeline::preparation_counts();
-+    println!("runtime_pso  created={created} restored={restored}");
++    println!("runtime_pso  created={created} restored={restored} reused={}", larp_gpu::pipeline::prepared_compute_reuse());
++    let [read, write, create, restore, published] = larp_gpu::pipeline::preparation_timings();
++    println!("runtime_pso_timing cache_read_us={read} publication_us={write} create_us={create} restore_us={restore} published={published}");
      let s = stats.into_inner().unwrap();
      if s.failed_pipelines != 0 {
          eprintln!(
-@@ -305,6 +321,7 @@
+@@ -305,6 +323,7 @@
              s.failed_pipelines,
          );
      }
@@ -3935,7 +3937,7 @@ diff --git a/crates/larp-gpu/src/overlay/perf.rs b/crates/larp-gpu/src/overlay/p
 diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
 --- a/crates/larp-gpu/src/pipeline.rs
 +++ b/crates/larp-gpu/src/pipeline.rs
-@@ -1483,3 +1483,36 @@
+@@ -1483,3 +1483,44 @@
          rebalance(u.translated().unwrap());
      }
  }
@@ -3952,8 +3954,8 @@ diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
 +    if translated.host.stage != larp_shader::HwStage::Cs {
 +        return Err("compute preparation requires a compute container".into());
 +    }
-+    host::HostPipeline::new(&[shader], None, false)
-+        .map(drop).ok_or_else(|| "gameplay compute pipeline creation failed".into())
++    let (made, reused) = blobs::prepare_compute(|| host::HostPipeline::new(&[shader], None, false));
++    if made.is_some() || reused { Ok(()) } else { Err("gameplay compute pipeline creation failed".into()) }
 +}
 +
 +/// Actual gameplay-compatible PSO creations and successful blob restores.
@@ -3962,6 +3964,14 @@ diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
 +    use std::sync::atomic::Ordering::Relaxed;
 +    (blobs::MADE.load(Relaxed), blobs::LOADED.load(Relaxed))
 +}
++
++/// Validated scoped blobs retained without constructing a disposable host PSO.
++pub fn prepared_compute_reuse() -> u64 {
++    blobs::PREPARED_COMPUTE.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++/// Existing cumulative read/write/create/restore microseconds and write count.
++pub fn preparation_timings() -> [u64; 5] { blobs::preparation_timings() }
 +
 +#[cfg(test)]
 +mod preparation_tests {
@@ -3975,7 +3985,68 @@ diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
 diff --git a/crates/larp-gpu/src/pipeline/blobs.rs b/crates/larp-gpu/src/pipeline/blobs.rs
 --- a/crates/larp-gpu/src/pipeline/blobs.rs
 +++ b/crates/larp-gpu/src/pipeline/blobs.rs
-@@ -1057,6 +1057,11 @@
+@@ -441,6 +441,9 @@
+     /// This thread makes a pipeline only for its blob ([`unless_on_disk`]),
+     /// and whether [`pipeline`] passed one over because it had one.
+     static WARMING: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
++    // Offline compute preparation needs a validated blob, not a resident PSO.
++    // Normal gameplay never sets this flag and always asks the driver to load.
++    static PREPARING_COMPUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+     /// The last graphics or mesh pipeline name for the warm manifest
+     /// on this thread ([`take_last_name`]).
+     static LAST_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+@@ -470,6 +473,26 @@
+     (made, passed)
+ }
+ 
++pub(super) fn prepare_compute<T>(make: impl FnOnce() -> T) -> (T, bool) {
++    struct Reset(bool, (bool, bool));
++    impl Drop for Reset {
++        fn drop(&mut self) { PREPARING_COMPUTE.set(self.0); WARMING.set(self.1); }
++    }
++    let _reset = Reset(PREPARING_COMPUTE.replace(true), WARMING.replace((false, false)));
++    let made = make();
++    (made, WARMING.get().1)
++}
++
++pub(super) static PREPARED_COMPUTE: AtomicU64 = AtomicU64::new(0);
++
++/// Existing cumulative counters for the offline CLI; Release caps debug logs.
++/// Reads, publication, create and restore microseconds, then published entries.
++pub(super) fn preparation_timings() -> [u64; 5] {
++    [COUNTS.read.0[1].load(Relaxed), COUNTS.write.0[1].load(Relaxed),
++        COUNTS.without[0].0[1].load(Relaxed), COUNTS.with_blob[0].0[1].load(Relaxed),
++        COUNTS.written.load(Relaxed)]
++}
++
+ /// Whether [`pipeline`] passed over the creation it was last asked for on
+ /// this thread ([`unless_on_disk`]): not a failure, and not to be tried
+ /// another way.
+@@ -481,6 +504,11 @@
+ /// A compute pipeline always needs its host object and never uses the manifest.
+ fn pass_over_if_on_disk(kind: &str, name: &str) -> bool {
+     if kind == "compute" {
++        if PREPARING_COMPUTE.get() && valid_payload(name) {
++            PREPARED_COMPUTE.fetch_add(1, Relaxed);
++            WARMING.set((false, true));
++            return true;
++        }
+         return false;
+     }
+     LAST_NAME.with(|last| *last.borrow_mut() = Some(name.to_owned()));
+@@ -539,6 +567,11 @@
+     // Check the file in place without building a second, resident PSO.
+     use std::io::Read;
+     let Some(dir) = entries() else { return false };
++    struct ReadTime(Instant);
++    impl Drop for ReadTime {
++        fn drop(&mut self) { COUNTS.read.add(self.0.elapsed()); }
++    }
++    let _time = ReadTime(Instant::now());
+     let Ok(mut file) = std::fs::File::open(path_of(dir, name)) else { return false };
+     let mut header = [0u8; HEADER];
+     if file.read_exact(&mut header).is_err() || &header[..8] != TAG {
+@@ -1057,6 +1090,11 @@
          if let Some(key) = key {
              index.insert(key);
          }
@@ -3987,6 +4058,46 @@ diff --git a/crates/larp-gpu/src/pipeline/blobs.rs b/crates/larp-gpu/src/pipelin
          return;
      }
      let began = Instant::now();
+@@ -1289,19 +1327,39 @@
+             assert_eq!(validated_payload(&bytes), Some(expected));
+             assert!(on_disk(name));
+             assert!(valid_payload(name));
++            let (_, prepared) = prepare_compute(|| pass_over_if_on_disk("compute", name));
++            assert!(prepared, "offline preparation reuses a checksum-validated scoped blob");
++            assert!(!pass_over_if_on_disk("compute", name), "gameplay must still load a host object");
+             if name == last {
+                 // A stale index entry or a file with the right length is not enough.
+                 let mut damaged = bytes;
+                 damaged[HEADER] ^= 1;
+                 std::fs::write(&path, damaged)?;
+                 assert!(!valid_payload(name));
++                let (_, prepared) = prepare_compute(|| pass_over_if_on_disk("compute", name));
++                assert!(!prepared, "damaged entries must be recreated");
+             }
+             std::fs::remove_file(path)?;
+             assert!(!valid_payload(name));
++            let (_, prepared) = prepare_compute(|| pass_over_if_on_disk("compute", name));
++            assert!(!prepared, "missing entries must be recreated");
+         }
+         std::fs::remove_dir(dir.join("00"))?;
+         std::fs::remove_dir(dir)?;
+         std::fs::remove_dir(root)
++    }
++
++    #[test]
++    fn offline_compute_preparation_flag_is_thread_local_and_unwinds() {
++        assert!(!PREPARING_COMPUTE.get());
++        let result = std::panic::catch_unwind(|| prepare_compute(|| {
++            assert!(PREPARING_COMPUTE.get());
++            std::thread::spawn(|| assert!(!PREPARING_COMPUTE.get())).join().unwrap();
++            panic!("preparation interrupted");
++        }));
++        assert!(result.is_err());
++        assert!(!PREPARING_COMPUTE.get());
++        assert_eq!(WARMING.get(), (false, false));
+     }
+ 
+     const MIB: u64 = 1 << 20;
 diff --git a/crates/larp-gpu/src/queues.rs b/crates/larp-gpu/src/queues.rs
 --- a/crates/larp-gpu/src/queues.rs
 +++ b/crates/larp-gpu/src/queues.rs
