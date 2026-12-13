@@ -57,6 +57,19 @@ pub fn value(i: usize) -> usize {
     let p = *PREFS.lock().unwrap_or_else(|e|e.into_inner());
     [p.notifications,p.pipelines,p.generation,p.vsync,p.tearing][i]
 }
+fn visibility_label(master: bool, mode: usize) -> String {
+    let state = if larp_gpu::visibility::resolve(master, mode as u8) { "✓ Visible" } else { "X Oculto" };
+    if mode == 0 { format!("{state} (heredado)") } else { state.into() }
+}
+pub fn display(i: usize) -> String {
+    let p = *PREFS.lock().unwrap_or_else(|e|e.into_inner());
+    match i {
+        0 => if p.notifications == 0 { "✓ Visible" } else { "X Oculto" }.into(),
+        1 => visibility_label(p.notifications == 0, p.pipelines),
+        2 => visibility_label(p.notifications == 0, p.generation),
+        _ => CHOICES[i][[p.notifications,p.pipelines,p.generation,p.vsync,p.tearing][i]].into(),
+    }
+}
 pub fn change(settings: &Path, i: usize, to: usize) -> Result<(), String> {
     if i >= CHOICES.len() || to >= CHOICES[i].len() { return Err("Invalid graphics preference".into()); }
     let destination = path(settings);
@@ -118,6 +131,14 @@ pub fn set_resolution(settings: &Path, chosen: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn indicators_follow_effective_visibility_including_inheritance() {
+        for master in [false, true] {
+            assert_eq!(super::visibility_label(master, 0), format!("{} (heredado)", if master { "✓ Visible" } else { "X Oculto" }));
+            assert_eq!(super::visibility_label(master, 1), "X Oculto");
+            assert_eq!(super::visibility_label(master, 2), "✓ Visible");
+        }
+    }
     #[test]
     fn a_legacy_launch_override_blocks_saving_a_shadowed_resolution() {
         assert!(super::legacy_resolution_locked(Some("1")));

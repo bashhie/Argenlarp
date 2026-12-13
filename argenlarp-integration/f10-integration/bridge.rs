@@ -206,7 +206,7 @@ fn view(s:&State)->View {
                     let policy=match o.when(s.live){When::Now=>"LIVE SAFE",When::Reset=>"TRANSACTIONAL",When::Start(_)=>"RESTART REQUIRED"};
                     if row==at{help_title=label.clone();help_text=o.def.about.into();notes.push(format!("{policy}; saved: {}; running: {}",o.text(o.wanted),o.text(o.running)));notes.push(super::file::when(o.when(s.live)));options=values.iter().enumerate().map(|(p,v)|(match reason(s,*i,super::pick(p)){Some(why)=>format!("{v} — UNSUPPORTED: {why}"),None=>v.clone()},p==super::index(o.wanted))).collect();if o.def.page==Page::Untested{notes.push("Experimental: host visual behavior requires gameplay validation".into());}}
                     (format!("{} [{policy}]",o.text(o.wanted)),values,if o.env.is_some(){Control::ReadOnly}else{Control::Choice},o.env.is_some())},
-                Item::Visibility(i)=>{if row==at{help_title=label.clone();help_text=match i{0=>"Master informational visibility. Individual pipeline and generated-frame overrides remain independent.",1=>"Hide the compilation banner only. Workers, priorities, cache writes and synchronization continue unchanged.",2=>"Hide generated/display-frame information only. Frame Generation and Reflex continue unchanged.",3=>"LIVE SAFE: requests DXGI Present(1, 0). A backend that cannot synchronize reports its fallback in the log.",_=>"LIVE SAFE: permits tearing only if DXGI enabled it when the swapchain was created. VSync always suppresses tearing."}.into();}(format!("{} — saved independently",graphics::CHOICES[*i][graphics::value(*i)]),Vec::new(),Control::Action,false)},
+                Item::Visibility(i)=>{if row==at{help_title=label.clone();help_text=match i{0=>"Master informational visibility. Individual pipeline and generated-frame overrides remain independent.",1=>"Hide the compilation banner only. Workers, priorities, cache writes and synchronization continue unchanged.",2=>"Hide generated/display-frame information only. Frame Generation and Reflex continue unchanged.",3=>"LIVE SAFE: requests DXGI Present(1, 0). A backend that cannot synchronize reports its fallback in the log.",_=>"LIVE SAFE: permits tearing only if DXGI enabled it when the swapchain was created. VSync always suppresses tearing."}.into();}(format!("{} — saved independently",graphics::display(*i)),Vec::new(),Control::Action,false)},
                 Item::Read(_,v)=>(v.clone(),Vec::new(),Control::ReadOnly,true),
                 Item::Resolution=>{let saved=graphics::saved_resolution(&s.path).unwrap_or_else(|e|Some(e)).unwrap_or_else(||"Title default".into());if row==at{help_title="Output resolution".into();help_text="Select a supported size and press Enter to autosave. RESTART REQUIRED; current gameplay stays at its confirmed output. Refresh follows Windows in borderless/windowed mode.".into();options=c.modes.iter().map(|(n,hz)|(format!("{n} ({} Hz)",hz.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")),*n==saved)).collect();}(format!("{saved} [RESTART REQUIRED]"),Vec::new(),Control::Choice,false)},
                 Item::Slot=>(format!("Custom {}",c.slot+1),Vec::new(),Control::Action,false),
@@ -260,6 +260,32 @@ pub(super) mod tests {
     }
     #[test]
     fn failed_save_leaves_running_and_saved_values_unchanged(){let scratch=Scratch::new("f10-fail");let mut s=state(scratch.0.join("absent/settings.ini"));let i=s.opts.iter().position(|o|o.def.key=="reflection_quality").unwrap();change(&mut s,i,Some(0));assert_eq!(s.opts[i].wanted,None);assert_eq!(s.opts[i].running,None);assert!(s.menu.note.as_ref().unwrap().contains("Could not save"));}
+    #[test]
+    fn visibility_clicks_persist_independently_and_reload_the_painted_state(){
+        let scratch=Scratch::new("f10-visibility-v3");let path=scratch.0.join("settings.ini");
+        let mut s=state(path.clone());s.menu.center.domain=4;
+        // Load a fixture with both explicitly visible; no inherited/global
+        // defaults from another test can decide this test's starting state.
+        std::fs::write(path.with_file_name("argenlarp-graphics-center.ini"),"version=1\nnotifications=on\npipelines=on\ngeneration=on\n").unwrap();
+        graphics::load(&path);
+        let pipeline=view(&s).lines.iter().position(|line|matches!(line,Line::Row{label,..} if label==graphics::LABELS[1])).unwrap();
+        s.menu.center.row=pipeline;
+        // Same hit test and activation action as the native pointer handler.
+        let v=view(&s);let positions=appearance::visible_rows(&v);
+        let hit=(0..1080).find_map(|y|match layout::hit(1920,1080,700,y,&positions,v.tabs.len(),v.domains.len(),None){Some(layout::Hit::Row(i)) if i==pipeline=>Some(i),_=>None}).unwrap();
+        s.menu.center.row=hit;act_on(&mut s,CONFIRM);act_on(&mut s,CONFIRM);
+        assert_eq!(graphics::value(1),1);assert_eq!(graphics::display(1),"X Oculto");
+        assert!(!larp_gpu::visibility::pipelines());assert!(larp_gpu::visibility::generation());
+        let saved=std::fs::read_to_string(path.with_file_name("argenlarp-graphics-center.ini")).unwrap();
+        assert!(saved.contains("pipelines=off"));assert!(saved.contains("generation=on"));
+        graphics::load(&path);assert_eq!(graphics::display(1),"X Oculto");
+        s.menu.center.row=2;act_on(&mut s,CONFIRM);act_on(&mut s,CONFIRM);
+        assert_eq!(graphics::display(2),"X Oculto");assert!(!larp_gpu::visibility::pipelines());
+        s.menu.center.row=1;act_on(&mut s,CONFIRM);assert_eq!(graphics::display(1),"✓ Visible");
+        assert_eq!(graphics::display(2),"X Oculto");
+        // These actions have no renderer setting target.
+        for o in &s.opts{assert_eq!(o.wanted,None);assert_eq!(o.running,None);}
+    }
     #[test]
     fn painted_choice_commits_the_clicked_value_and_not_the_underlying_row(){
         let scratch=Scratch::new("f10-pointer-choice");let p=scratch.0.join("settings.ini");

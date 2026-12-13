@@ -4,15 +4,31 @@
   "foundation_patch_sha256": "bb89fb4f89028b412ab6e6dbfc8f057f2d5681c99309663b32f6ce3cfd5897ed",
   "foundation_authorized_inputs": 34,
   "foundation_unchanged_upstream_files": 979,
-  "patch_sha256": "c367a0b9209b9a7f5034de00adbab07f3714d05e651f892930d305226493dddf",
+  "patch_sha256": "52d9676f0420eb1f2ca0ba22e524249ecd21af7d9036bc30c33fd58f3c7d18b9",
   "files": {
+    "Cargo.lock": {
+      "before_sha256": "81ec252ecd40c17c791221b3dbf8eb26e78d711a7139e096e5fb97bd7d930b2a",
+      "sha256": "d0fa9ecbe89995d182e1f79b490fa23c89853fe45a49b38ccbaca3178e76fd01"
+    },
+    "apps/larp/Cargo.toml": {
+      "before_sha256": "c98a95cbf550643954401c2c7137726dd37eb03c20b28d0f22413a8c26401ac0",
+      "sha256": "86198fd408b01f89ba704c410e89d59781550d38e516c7974cc4d37d99c334c0"
+    },
     "apps/larp/build.rs": {
       "before_sha256": "aa5f9007688e17954aee6ba44d44772e861559ecc67c554fbad6060e900482eb",
       "sha256": "a9b3238fb92962374667bd6f8c093895aaa7c0b2e970534e9c1a5466dd7d5ded"
     },
     "apps/larp/src/main.rs": {
       "before_sha256": "287ff6eea139f3ff1d32644e834beb232a975f699aa42ff59e4f8d20895dc860",
-      "sha256": "6b6a43a8dd3d721213e9f69e977a9aac01637fb428bdadc904a38add42db8a01"
+      "sha256": "8c832f8a8f06647689560118e5481cc915f8c7231449519cb201669e56833eb7"
+    },
+    "apps/larp/src/translate/prepare.rs": {
+      "before_sha256": "56a9fe2f1168e82e8a515e3a405a42f08c998af14511dbba3a394083db07ec63",
+      "sha256": "be98fa6dc82f59aaeb1c3d39dfccb9e8377935acc0a41aed2afd286a0676cd2d"
+    },
+    "apps/larp/src/translate/prepare/roots.rs": {
+      "before_sha256": null,
+      "sha256": "76eb90795973b9ec6c43fa65ddb350c19abfb5b784329f652a1b3a36cc060fc4"
     },
     "crates/larp-game/src/settings.rs": {
       "before_sha256": "d83dc075c55211be7c047a5b697eb3acabc1f770da664986995be37c1e2e997e",
@@ -78,6 +94,10 @@
       "before_sha256": "61803487f0bcf41c6e003d8187f05d79659c67fbae65aca979d3e67f39c8c775",
       "sha256": "b70226431ab84f4b2d0dfc820c7f7d5c6190229247d4ef0f0e685596bbd9fb6b"
     },
+    "crates/larp-gpu/src/pipeline.rs": {
+      "before_sha256": "597b1b3a1454fbeca68d923bbbe945dd025935bdb8ff0b0f286a78ebd7ccdb55",
+      "sha256": "a88146bfc68219706b8572222e8d69c9fe1f9af63fa3f4c828e383e9783dea04"
+    },
     "crates/larp-gpu/src/pipeline/blobs.rs": {
       "before_sha256": "0938d4245373075492dd717a5b702261f5198da57f00cf86a3fa28edf7097145",
       "sha256": "cb95c40be18dbc0eac29b44a5666f9c48ed215799c02c1e3430df28ae6fa5150"
@@ -96,7 +116,7 @@
     },
     "crates/larp-hle/src/settings/argenlarp/bridge.rs": {
       "before_sha256": "9aec9020576c4aca8eed93c532815b1f885dfd2bf00eb210574550649f051d26",
-      "sha256": "fca6af6556bbcd8630efaf054ab1a70a530e0a77410e1e1b022b85b219b6aea5"
+      "sha256": "f584ca86ed8422341e87f5b6fab27f00ad532cf58de495f8d83b788825d8f812"
     },
     "crates/larp-hle/src/settings/argenlarp/compositor.rs": {
       "before_sha256": "751a15fd92877bac75280015c5cef6a96cfdc653e65b966628f28e8097e0a6ce",
@@ -104,7 +124,7 @@
     },
     "crates/larp-hle/src/settings/argenlarp/graphics.rs": {
       "before_sha256": "f4d6d6e3a792b7d3fda8cfe1dd0b442b16864ff0bfc2454be583ca92d2b620c1",
-      "sha256": "729c5c35c8ccb05c96208cdc7796166dec81787f47fd7a88c4c1bfcc906b1c0a"
+      "sha256": "a9ce81d20b1a1304262b9b45bd1e758c752473ab9a0bb3734225efcaf23afd71"
     },
     "crates/larp-hle/src/settings/argenlarp/layout.rs": {
       "before_sha256": "673e73518090b8a47c12377178675c1ff4ba9555a3b90f64d63056aa8f96ff66",

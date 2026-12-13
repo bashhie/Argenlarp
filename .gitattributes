@@ -4,3 +4,6 @@ crates/larp-shader/src/**/*.rs text eol=lf
 crates/larp-gpu/src/shader_cache.rs text eol=lf
 # Patch bytes are authenticated release/build inputs on every platform.
 argenlarp-integration/**/*.patch text eol=lf
+argenlarp-integration/**/provenance.json text eol=lf
+# A unified diff's blank context lines intentionally contain one space.
+argenlarp-integration/**/*.patch whitespace=-blank-at-eol

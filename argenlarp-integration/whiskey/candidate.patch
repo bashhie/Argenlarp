@@ -1,3 +1,25 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -237,6 +237,7 @@
+  "mimalloc",
+  "tracing",
+  "walkdir",
++ "windows",
+ ]
+ 
+ [[package]]
+diff --git a/apps/larp/Cargo.toml b/apps/larp/Cargo.toml
+--- a/apps/larp/Cargo.toml
++++ b/apps/larp/Cargo.toml
+@@ -29,6 +29,7 @@
+ larp-tracy.workspace = true
+ larp-ultrawide.workspace = true
+ tracing.workspace = true
++windows = { workspace = true, features = ["Win32_Graphics_Direct3D12"] }
+ 
+ [features]
+ # Debug-level logs and the debugging switches (frame capture, stack dumps,
 diff --git a/apps/larp/build.rs b/apps/larp/build.rs
 --- a/apps/larp/build.rs
 +++ b/apps/larp/build.rs
@@ -15,7 +37,7 @@ diff --git a/apps/larp/build.rs b/apps/larp/build.rs
 diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
 --- a/apps/larp/src/main.rs
 +++ b/apps/larp/src/main.rs
-@@ -77,6 +77,8 @@
+@@ -77,10 +77,12 @@
  
  #[used]
  static ARGENLARP_ID: &str = concat!("ARGENLARP-INTEGRATION:", env!("ARGENLARP_PATCH_SHA256"), ";");
@@ -24,6 +46,11 @@ diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
  #[derive(Parser)]
  #[command(
      name = "argenlarp",
+-    version = "2.0.0-rc.2+vodka.0.7.0",
++    version = "3.0.0-rc.1+vodka.0.7.0",
+     about = "ArgenLARP — native Windows runtime based on VODKA 0.7.0"
+ )]
+ struct Cli {
 @@ -244,6 +246,7 @@
      // Logs the whole marker so link-time optimisation cannot drop its text.
      tracing::info!(build = std::hint::black_box(BUILD_ID), "ArgenLARP runtime (VODKA 0.7.0)");
@@ -32,6 +59,211 @@ diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
      larp_tracy::thread_name("larp-main");
      larp_tracy::wait_for_profiler();
      let cli = Cli::parse();
+diff --git a/apps/larp/src/translate/prepare.rs b/apps/larp/src/translate/prepare.rs
+--- a/apps/larp/src/translate/prepare.rs
++++ b/apps/larp/src/translate/prepare.rs
+@@ -11,7 +11,9 @@
+ use larp_shader::HwStage;
+ use larp_shader::emit::{self, host};
+ 
+-use super::{VertexStubs, check_pipeline, lock, open_host, worker_threads};
++use super::{lock, open_host, worker_threads};
++
++mod roots;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+ pub enum PrepareMode {
+@@ -118,6 +120,10 @@
+     failed_pipelines: usize,
+     shader_time: Duration,
+     pipeline_time: Duration,
++    root_time: Duration,
++    pso_time: Duration,
++    root_hits: usize,
++    root_misses: usize,
+     total: Option<usize>,
+ }
+ 
+@@ -233,7 +239,7 @@
+         let _producer = Close(&queue);
+         super::spawn_workers(scope, threads, || {
+             let _worker = Close(&queue);
+-            let mut stubs = VertexStubs::default();
++            let mut checks = roots::Checks::default();
+             while let Some((bytes, used)) = queue.take(&slots) {
+                 let size = bytes.capacity();
+                 let before = Instant::now();
+@@ -249,7 +255,9 @@
+                         ))
+                 {
+                     let before = Instant::now();
+-                    made = Some(check_pipeline(device, shader, &mut stubs).is_ok());
++                    made = Some(if shader.stage == HwStage::Cs {
++                        larp_gpu::pipeline::prepare_compute_container(&bytes).is_ok()
++                    } else { checks.pipeline(device, shader).is_ok() });
+                     pipeline_time = before.elapsed();
+                 }
+                 drop(bytes);
+@@ -264,6 +272,11 @@
+                     s.report();
+                 }
+             }
++            let mut s = lock(&stats);
++            s.root_time += checks.root_time;
++            s.pso_time += checks.pso_time;
++            s.root_hits += checks.hits;
++            s.root_misses += checks.misses;
+         })?;
+         let counts = scan(
+             &paths,
+@@ -298,6 +311,9 @@
+         println!("prepared     0/0 shaders (no shader containers found)");
+         return Ok(());
+     }
++    larp_gpu::pipeline::save_pipeline_cache();
++    let (created, restored) = larp_gpu::pipeline::preparation_counts();
++    println!("runtime_pso  created={created} restored={restored}");
+     let s = stats.into_inner().unwrap();
+     if s.failed_pipelines != 0 {
+         eprintln!(
+@@ -305,6 +321,7 @@
+             s.failed_pipelines,
+         );
+     }
++    println!("root_reuse   hits={} misses={} root_worker_us={} pso_worker_us={}", s.root_hits, s.root_misses, s.root_time.as_micros(), s.pso_time.as_micros());
+     let (hits, misses) = d3d12x::shader_cache_stats();
+     println!(
+         "timing       wall_ms={} scan_ms={} dedup_ms={} enqueue_ms={} shader_worker_ms={} pipeline_worker_ms={} workers={threads} mode={mode:?} history_ms={}",
+diff --git a/apps/larp/src/translate/prepare/roots.rs b/apps/larp/src/translate/prepare/roots.rs
+new file mode 100644
+--- /dev/null
++++ b/apps/larp/src/translate/prepare/roots.rs
+@@ -0,0 +1,125 @@
++//! Bounded per-worker roots for offline checks. Every PSO still reaches D3D12.
++//! The key describes exactly Host::root_signature_for's parameters and samplers.
++use std::collections::VecDeque;
++use std::time::{Duration, Instant};
++
++use larp_shader::emit::{HostShader, host::Host};
++use larp_shader::HwStage;
++use windows::Win32::Graphics::Direct3D12::*;
++
++use super::super::VertexStubs;
++
++fn key(stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)]) -> Vec<u32> {
++    let mut out = vec![stages.len() as u32];
++    for &(s, vis) in stages {
++        out.extend([vis.0 as u32, s.user_data_dwords().max(1)]);
++        // Include lengths and sampler index/order; floating point fields use
++        // their exact bits, including signed zero. No shader code is changed.
++        out.push(s.static_samplers.len() as u32);
++        for d in &s.static_samplers {
++            out.extend([d.filter, d.address[0], d.address[1], d.address[2],
++                d.mip_lod_bias.to_bits(), d.max_anisotropy, d.comparison,
++                d.border, d.min_lod.to_bits(), d.max_lod.to_bits()]);
++        }
++    }
++    let mut views: Vec<_> = stages.iter().flat_map(|(s, _)| {
++        s.root_cbvs.iter().map(|&r| (r, 0u8))
++            .chain(s.root_srvs.iter().map(|&r| (r, 1)))
++            .chain(s.root_uavs.iter().map(|&r| (r, 2)))
++    }).collect();
++    views.sort_unstable();
++    views.dedup();
++    out.push(views.len() as u32);
++    out.extend(views.into_iter().map(|(slot, kind)| u32::from(slot) << 8 | u32::from(kind)));
++    out
++}
++
++#[derive(Default)]
++pub(super) struct Checks {
++    // A worker uses one Host for its lifetime. Nothing is shared across devices
++    // or retained across launches. Bound driver objects and release on exit.
++    roots: VecDeque<(Vec<u32>, ID3D12RootSignature)>,
++    stubs: VertexStubs,
++    pub hits: usize,
++    pub misses: usize,
++    pub root_time: Duration,
++    pub pso_time: Duration,
++}
++
++impl Checks {
++    pub fn pipeline(&mut self, (host, stub_ps): &(Host, HostShader), shader: &HostShader) -> Result<(), String> {
++        let vertex = if !matches!(shader.stage, HwStage::Vs | HwStage::Cs | HwStage::Ms) {
++            Some(self.stubs.vertex(shader)?)
++        } else { None };
++        let stages = match shader.stage {
++            HwStage::Cs => vec![(shader, D3D12_SHADER_VISIBILITY_ALL)],
++            HwStage::Vs => vec![(shader, D3D12_SHADER_VISIBILITY_VERTEX), (stub_ps, D3D12_SHADER_VISIBILITY_PIXEL)],
++            HwStage::Ms => vec![(shader, D3D12_SHADER_VISIBILITY_MESH), (stub_ps, D3D12_SHADER_VISIBILITY_PIXEL)],
++            _ => vec![(vertex.as_ref().unwrap().as_ref(), D3D12_SHADER_VISIBILITY_VERTEX), (shader, D3D12_SHADER_VISIBILITY_PIXEL)],
++        };
++        let began = Instant::now();
++        let identity = key(&stages);
++        let root = if let Some(at) = self.roots.iter().position(|(k, _)| *k == identity) {
++            self.hits += 1;
++            let entry = self.roots.remove(at).unwrap();
++            let root = entry.1.clone();
++            self.roots.push_back(entry);
++            Ok(root)
++        } else {
++            self.misses += 1;
++            host.root_signature_for(&stages).inspect(|root| {
++                if self.roots.len() == 32 { self.roots.pop_front(); }
++                self.roots.push_back((identity, root.clone()));
++            })
++        };
++        self.root_time += began.elapsed();
++        let root = root?;
++        let began = Instant::now();
++        let result = match shader.stage {
++            HwStage::Cs => host.compute_pipeline_with(&root, &shader.dxil),
++            HwStage::Vs => host.pipeline_with(&root, &shader.dxil, &stub_ps.dxil),
++            HwStage::Ms => host.mesh_pipeline_with(&root, &shader.dxil, &stub_ps.dxil),
++            _ => host.pipeline_with(&root, &vertex.as_ref().unwrap().dxil, &shader.dxil),
++        };
++        self.pso_time += began.elapsed();
++        result.map(drop)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn root_identity_tracks_bindings_visibility_and_all_sampler_fields() {
++        let s = larp_shader::emit::host::stub_ps();
++        let base = key(&[(&s, D3D12_SHADER_VISIBILITY_PIXEL)]);
++        assert_ne!(base, key(&[(&s, D3D12_SHADER_VISIBILITY_VERTEX)]));
++        for kind in 0..3 {
++            let mut changed = s.clone();
++            match kind { 0 => changed.root_cbvs.push(3), 1 => changed.root_srvs.push(3), _ => changed.root_uavs.push(3) }
++            assert_ne!(base, key(&[(&changed, D3D12_SHADER_VISIBILITY_PIXEL)]));
++        }
++        let mut sampler = s.clone();
++        sampler.static_samplers.push(larp_shader::emit::StaticSampler::from_words([0; 4]));
++        let original = key(&[(&sampler, D3D12_SHADER_VISIBILITY_PIXEL)]);
++        for field in 0..10 {
++            let mut changed = sampler.clone();
++            let d = &mut changed.static_samplers[0];
++            match field { 0 => d.filter += 1, 1 => d.address[0] += 1, 2 => d.address[1] += 1,
++                3 => d.address[2] += 1, 4 => d.mip_lod_bias = -0.0, 5 => d.max_anisotropy += 1,
++                6 => d.comparison += 1, 7 => d.border += 1, 8 => d.min_lod = -0.0, _ => d.max_lod = -0.0 }
++            assert_ne!(original, key(&[(&changed, D3D12_SHADER_VISIBILITY_PIXEL)]), "field {field}");
++        }
++        let mut changed = s.clone();
++        changed.user_data.push(larp_shader::emit::UserData { index: 63, slot: 0, root: larp_shader::RootType::Constants, dword: 0 });
++        assert_ne!(base, key(&[(&changed, D3D12_SHADER_VISIBILITY_PIXEL)]));
++    }
++    #[test]
++    fn root_views_use_the_same_sorted_union_as_the_host() {
++        let mut a = larp_shader::emit::host::stub_ps();
++        a.root_srvs = vec![3, 1, 3];
++        let mut b = a.clone();
++        b.root_srvs = vec![1, 3];
++        assert_eq!(key(&[(&a, D3D12_SHADER_VISIBILITY_PIXEL)]), key(&[(&b, D3D12_SHADER_VISIBILITY_PIXEL)]));
++    }
++}
 diff --git a/crates/larp-game/src/settings.rs b/crates/larp-game/src/settings.rs
 --- a/crates/larp-game/src/settings.rs
 +++ b/crates/larp-game/src/settings.rs
@@ -3700,6 +3932,46 @@ diff --git a/crates/larp-gpu/src/overlay/perf.rs b/crates/larp-gpu/src/overlay/p
          }
  
          #[test]
+diff --git a/crates/larp-gpu/src/pipeline.rs b/crates/larp-gpu/src/pipeline.rs
+--- a/crates/larp-gpu/src/pipeline.rs
++++ b/crates/larp-gpu/src/pipeline.rs
+@@ -1483,3 +1483,36 @@
+         rebalance(u.translated().unwrap());
+     }
+ }
++
++/// Offline compute preparation uses the exact gameplay pipeline description,
++/// replacements, fallback and adapter/driver/PIX-scoped blob store. Generic
++/// graphics checks cannot stand in for title render-target/state permutations.
++pub fn prepare_compute_container(container: &[u8]) -> Result<(), String> {
++    // Reject malformed input before consulting process-wide replacement state
++    // or sharing a Shader. Normal preparation has already opened replacements.
++    larp_shader::Container::parse(container).map_err(|e| e.to_string())?;
++    let shader = shader("compute", container);
++    let translated = shader.translated().ok_or("compute shader did not translate")?;
++    if translated.host.stage != larp_shader::HwStage::Cs {
++        return Err("compute preparation requires a compute container".into());
++    }
++    host::HostPipeline::new(&[shader], None, false)
++        .map(drop).ok_or_else(|| "gameplay compute pipeline creation failed".into())
++}
++
++/// Actual gameplay-compatible PSO creations and successful blob restores.
++/// Neither generic offline graphics checks nor manifest skips enter these.
++pub fn preparation_counts() -> (u64, u64) {
++    use std::sync::atomic::Ordering::Relaxed;
++    (blobs::MADE.load(Relaxed), blobs::LOADED.load(Relaxed))
++}
++
++#[cfg(test)]
++mod preparation_tests {
++    #[test]
++    fn invalid_compute_input_never_publishes_a_pipeline() {
++        let before = super::preparation_counts();
++        assert!(super::prepare_compute_container(b"not a shader").is_err());
++        assert_eq!(super::preparation_counts(), before);
++    }
++}
 diff --git a/crates/larp-gpu/src/pipeline/blobs.rs b/crates/larp-gpu/src/pipeline/blobs.rs
 --- a/crates/larp-gpu/src/pipeline/blobs.rs
 +++ b/crates/larp-gpu/src/pipeline/blobs.rs
@@ -4024,7 +4296,7 @@ diff --git a/crates/larp-hle/src/settings/argenlarp/bridge.rs b/crates/larp-hle/
                      if row==at{help_title=label.clone();help_text=o.def.about.into();notes.push(format!("{policy}; saved: {}; running: {}",o.text(o.wanted),o.text(o.running)));notes.push(super::file::when(o.when(s.live)));options=values.iter().enumerate().map(|(p,v)|(match reason(s,*i,super::pick(p)){Some(why)=>format!("{v} — UNSUPPORTED: {why}"),None=>v.clone()},p==super::index(o.wanted))).collect();if o.def.page==Page::Untested{notes.push("Experimental: host visual behavior requires gameplay validation".into());}}
                      (format!("{} [{policy}]",o.text(o.wanted)),values,if o.env.is_some(){Control::ReadOnly}else{Control::Choice},o.env.is_some())},
 -                Item::Visibility(i)=>(format!("{} — saved independently",graphics::CHOICES[*i][graphics::value(*i)]),Vec::new(),Control::ReadOnly,false),
-+                Item::Visibility(i)=>{if row==at{help_title=label.clone();help_text=match i{0=>"Master informational visibility. Individual pipeline and generated-frame overrides remain independent.",1=>"Hide the compilation banner only. Workers, priorities, cache writes and synchronization continue unchanged.",2=>"Hide generated/display-frame information only. Frame Generation and Reflex continue unchanged.",3=>"LIVE SAFE: requests DXGI Present(1, 0). A backend that cannot synchronize reports its fallback in the log.",_=>"LIVE SAFE: permits tearing only if DXGI enabled it when the swapchain was created. VSync always suppresses tearing."}.into();}(format!("{} — saved independently",graphics::CHOICES[*i][graphics::value(*i)]),Vec::new(),Control::Action,false)},
++                Item::Visibility(i)=>{if row==at{help_title=label.clone();help_text=match i{0=>"Master informational visibility. Individual pipeline and generated-frame overrides remain independent.",1=>"Hide the compilation banner only. Workers, priorities, cache writes and synchronization continue unchanged.",2=>"Hide generated/display-frame information only. Frame Generation and Reflex continue unchanged.",3=>"LIVE SAFE: requests DXGI Present(1, 0). A backend that cannot synchronize reports its fallback in the log.",_=>"LIVE SAFE: permits tearing only if DXGI enabled it when the swapchain was created. VSync always suppresses tearing."}.into();}(format!("{} — saved independently",graphics::display(*i)),Vec::new(),Control::Action,false)},
                  Item::Read(_,v)=>(v.clone(),Vec::new(),Control::ReadOnly,true),
 -                Item::Resolution=>("Select next supported mode; restart".into(),Vec::new(),Control::Action,false),
 +                Item::Resolution=>{let saved=graphics::saved_resolution(&s.path).unwrap_or_else(|e|Some(e)).unwrap_or_else(||"Title default".into());if row==at{help_title="Output resolution".into();help_text="Select a supported size and press Enter to autosave. RESTART REQUIRED; current gameplay stays at its confirmed output. Refresh follows Windows in borderless/windowed mode.".into();options=c.modes.iter().map(|(n,hz)|(format!("{n} ({} Hz)",hz.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")),*n==saved)).collect();}(format!("{saved} [RESTART REQUIRED]"),Vec::new(),Control::Choice,false)},
@@ -4053,11 +4325,37 @@ diff --git a/crates/larp-hle/src/settings/argenlarp/bridge.rs b/crates/larp-hle/
      }if s.menu.open{super::show(s);}}
      Some(0)
  }
-@@ -242,7 +261,23 @@
+@@ -242,7 +261,49 @@
      #[test]
      fn failed_save_leaves_running_and_saved_values_unchanged(){let scratch=Scratch::new("f10-fail");let mut s=state(scratch.0.join("absent/settings.ini"));let i=s.opts.iter().position(|o|o.def.key=="reflection_quality").unwrap();change(&mut s,i,Some(0));assert_eq!(s.opts[i].wanted,None);assert_eq!(s.opts[i].running,None);assert!(s.menu.note.as_ref().unwrap().contains("Could not save"));}
      #[test]
 -    fn all_supported_quality_options_are_reachable_and_dangerous_ones_stay_hidden(){let mut s=state(std::env::temp_dir().join("f10-coverage.ini"));s.menu.center.tab=3;let rows=list(&s);for (i,o) in s.opts.iter().enumerate().filter(|(_,o)|o.def.page==Page::Untested&&!o.def.at_launch()&&!o.def.ini_only()){assert!(rows.iter().any(|r|matches!(r,Item::Option(n) if *n==i)),"{}",o.def.key);}}
++    fn visibility_clicks_persist_independently_and_reload_the_painted_state(){
++        let scratch=Scratch::new("f10-visibility-v3");let path=scratch.0.join("settings.ini");
++        let mut s=state(path.clone());s.menu.center.domain=4;
++        // Load a fixture with both explicitly visible; no inherited/global
++        // defaults from another test can decide this test's starting state.
++        std::fs::write(path.with_file_name("argenlarp-graphics-center.ini"),"version=1\nnotifications=on\npipelines=on\ngeneration=on\n").unwrap();
++        graphics::load(&path);
++        let pipeline=view(&s).lines.iter().position(|line|matches!(line,Line::Row{label,..} if label==graphics::LABELS[1])).unwrap();
++        s.menu.center.row=pipeline;
++        // Same hit test and activation action as the native pointer handler.
++        let v=view(&s);let positions=appearance::visible_rows(&v);
++        let hit=(0..1080).find_map(|y|match layout::hit(1920,1080,700,y,&positions,v.tabs.len(),v.domains.len(),None){Some(layout::Hit::Row(i)) if i==pipeline=>Some(i),_=>None}).unwrap();
++        s.menu.center.row=hit;act_on(&mut s,CONFIRM);act_on(&mut s,CONFIRM);
++        assert_eq!(graphics::value(1),1);assert_eq!(graphics::display(1),"X Oculto");
++        assert!(!larp_gpu::visibility::pipelines());assert!(larp_gpu::visibility::generation());
++        let saved=std::fs::read_to_string(path.with_file_name("argenlarp-graphics-center.ini")).unwrap();
++        assert!(saved.contains("pipelines=off"));assert!(saved.contains("generation=on"));
++        graphics::load(&path);assert_eq!(graphics::display(1),"X Oculto");
++        s.menu.center.row=2;act_on(&mut s,CONFIRM);act_on(&mut s,CONFIRM);
++        assert_eq!(graphics::display(2),"X Oculto");assert!(!larp_gpu::visibility::pipelines());
++        s.menu.center.row=1;act_on(&mut s,CONFIRM);assert_eq!(graphics::display(1),"✓ Visible");
++        assert_eq!(graphics::display(2),"X Oculto");
++        // These actions have no renderer setting target.
++        for o in &s.opts{assert_eq!(o.wanted,None);assert_eq!(o.running,None);}
++    }
++    #[test]
 +    fn painted_choice_commits_the_clicked_value_and_not_the_underlying_row(){
 +        let scratch=Scratch::new("f10-pointer-choice");let p=scratch.0.join("settings.ini");
 +        std::fs::write(&p,"; retained\n[picture]\nfuture = keep\n").unwrap();
@@ -4177,12 +4475,25 @@ diff --git a/crates/larp-hle/src/settings/argenlarp/graphics.rs b/crates/larp-hl
              _ => return Err("Unsupported graphics preference"),
          };
          *slot = choices.iter().position(|c| *c == v).ok_or("Invalid preference value")?;
-@@ -52,44 +55,61 @@
+@@ -52,44 +55,74 @@
  }
  pub fn value(i: usize) -> usize {
      let p = *PREFS.lock().unwrap_or_else(|e|e.into_inner());
 -    [p.notifications,p.pipelines,p.generation][i]
 +    [p.notifications,p.pipelines,p.generation,p.vsync,p.tearing][i]
++}
++fn visibility_label(master: bool, mode: usize) -> String {
++    let state = if larp_gpu::visibility::resolve(master, mode as u8) { "✓ Visible" } else { "X Oculto" };
++    if mode == 0 { format!("{state} (heredado)") } else { state.into() }
++}
++pub fn display(i: usize) -> String {
++    let p = *PREFS.lock().unwrap_or_else(|e|e.into_inner());
++    match i {
++        0 => if p.notifications == 0 { "✓ Visible" } else { "X Oculto" }.into(),
++        1 => visibility_label(p.notifications == 0, p.pipelines),
++        2 => visibility_label(p.notifications == 0, p.generation),
++        _ => CHOICES[i][[p.notifications,p.pipelines,p.generation,p.vsync,p.tearing][i]].into(),
++    }
  }
  pub fn change(settings: &Path, i: usize, to: usize) -> Result<(), String> {
      if i >= CHOICES.len() || to >= CHOICES[i].len() { return Err("Invalid graphics preference".into()); }
@@ -4259,7 +4570,22 @@ diff --git a/crates/larp-hle/src/settings/argenlarp/graphics.rs b/crates/larp-hl
      values.insert("resolution".into(),chosen.into());
      let text=serde_json::to_string_pretty(&values).map_err(|e|e.to_string())?;
      super::super::super::save(&destination,previous.as_deref(),&text).map_err(|e|e.to_string())?;
-@@ -108,9 +128,11 @@
+@@ -98,6 +131,14 @@
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn indicators_follow_effective_visibility_including_inheritance() {
++        for master in [false, true] {
++            assert_eq!(super::visibility_label(master, 0), format!("{} (heredado)", if master { "✓ Visible" } else { "X Oculto" }));
++            assert_eq!(super::visibility_label(master, 1), "X Oculto");
++            assert_eq!(super::visibility_label(master, 2), "✓ Visible");
++        }
++    }
+     #[test]
+     fn a_legacy_launch_override_blocks_saving_a_shadowed_resolution() {
+         assert!(super::legacy_resolution_locked(Some("1")));
+@@ -108,9 +149,11 @@
  
      #[test]
      fn preferences_validate_before_commit_and_roundtrip_independent_overrides() {
