@@ -44,6 +44,10 @@ class V3ReleaseTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "Unsupported drive"):
                             drives.check_payload(name, path.encode(encoding))
         self.assertEqual(drives.check_payload("config/settings.ini", b"C:/data D:/cache"), [])
+        irrelevant = drives.check_payload("runtime/vendor.dll", b"MZ\x9f" + b"R:/" + b"\x04\x90")
+        self.assertEqual(irrelevant[0]["classification"], "Irrelevant occurrence")
+        with self.assertRaisesRegex(ValueError, "Unsupported drive"):
+            drives.check_payload("runtime/vendor.dll", b"MZ\x9f" + b"R:/" + "Córdoba/cache".encode())
 
     @unittest.skipUnless(__import__("os").name == "nt", "PowerShell Windows resolver")
     def test_windows_resolver_uses_repository_root_spaces_and_rejects_aliases(self):
