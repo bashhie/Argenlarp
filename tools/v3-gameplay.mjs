@@ -70,6 +70,8 @@ if (action === 'open') {
   } finally {
     await native.browser.close().catch(() => {})
   }
+  // Retain the orchestration job while its actual launcher owns the session.
+  await new Promise(resolve => native.child.once('exit', resolve))
   process.exit(0)
 }
 
