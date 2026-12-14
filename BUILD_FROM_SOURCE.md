@@ -4,6 +4,12 @@ Use a new checkout and separate output directories. The historical root runtime
 is not the candidate runtime. Rust 1.98.1 MSVC, Windows SDK/C++ tools, DXC,
 Python, Node, pnpm and WebView2 are needed on Windows.
 
+Windows workflows use physical C: and D: paths. Build helpers resolve relative
+arguments from this product root, and reject ambiguous drive-relative paths.
+Use `-PublicPaths` when producing distributable binaries; see
+[the path procedure](docs/v3-drive-normalization.md) for compiler mappings and
+preserving existing Cargo/Rustup caches without drive-letter aliases.
+
 1. Clone `https://github.com/skuza-oss/vodka.git` into a reference directory and
    check out `ad61e45734ef790fe2de3f16e425eb566e48fc2d` detached. Keep it clean.
 2. Add a new detached worktree at the same commit. Apply

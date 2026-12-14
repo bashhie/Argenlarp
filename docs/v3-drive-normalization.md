@@ -26,9 +26,12 @@ During this completion the previous build-root alias was confirmed to reference
 the existing D: build directory, and the previous profile alias referenced the
 existing C: profile directory. File IDs and hashes identified the same files;
 there was no drive-wide copy or migration. The precise private mapping and
-original generated records remain in local preservation evidence. Existing OS
-aliases remain untouched. Physical-path compiler invocations, archive extraction,
-manifest validation and launcher sessions are recorded independently of them.
+original generated records remain in local preservation evidence. Final delivery
+removed both confirmed SUBST registrations after checking their physical targets.
+The target directory file IDs, top-level entries and sentinel hashes were unchanged
+after removal, and both physical drives remained accessible. Physical-path compiler
+invocations, archive extraction, manifest validation and launcher sessions are
+recorded independently of the removed mappings.
 
 Public builds use a neutral physical directory, for example
 `D:/ArgenLARP V3 Build/runtime-source`, and compiler `-PublicPaths` mappings.
@@ -57,6 +60,8 @@ their dependency/workspace structure without rebuilding unrelated components.
 The independent archive report enumerates all members and classifies any retained
 negative fixture. Original records and previous archives are historical evidence;
 the regenerated final archives and command records supersede their alias paths.
-Removing OS mappings is outside this workflow. Testing with mappings physically
-absent requires a separate host or an explicitly authorized OS change; path
-scans and rejection tests do not claim that such an OS change was performed.
+The final delivery explicitly authorized removal of the two verified obsolete
+SUBST mappings. Only their registrations were removed; their physical targets,
+original files, caches and historical evidence were preserved. Subsequent launcher
+and archive checks run with those mappings absent. Other drive objects must be
+investigated before changing them; a matching letter alone never proves an alias.

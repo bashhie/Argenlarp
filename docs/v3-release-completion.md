@@ -73,9 +73,11 @@ unsupported drive roots without rewriting existing settings.
 For public builds, use a neutral directory such as `D:/ArgenLARP Build/source`
 and the `-PublicPaths` compiler mappings. An earlier local build used drive
 aliases to hide workstation prefixes; this historical method is superseded.
-Existing OS aliases and original files stay intact, but are never required by the
-current procedure. Full private build records remain local; public records use
-documented placeholders and retain their original record hashes.
+The final delivery removed the two confirmed obsolete SUBST registrations after
+verifying their targets and recording directory identities and sentinel hashes.
+The physical directories and original files remain intact. Current launcher and
+archive checks run with those mappings absent. Full private build records remain
+local; public records use documented placeholders and retain their original hashes.
 
 Full PDBs contain linker/toolchain metadata even after compiler path remapping.
 They remain preserved locally and are excluded from public distribution. The
