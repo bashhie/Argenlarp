@@ -47,6 +47,13 @@ cargo test --manifest-path launcher/src-tauri/Cargo.toml --locked -- --test-thre
 python tools/verify-v3.py <archive-directory> <fresh-extraction-directory> --expected-commit <candidate> --product-source . --runtime-source <derived-source>
 ```
 
+For an extracted Developer source snapshot, initialize its product source index
+before running source-inventory tests (`git init` and `git add --all` from
+`source/product`). The archive intentionally excludes Git internals; indexing
+the extracted source does not change its bytes. Run `cargo metadata --no-deps
+--locked --offline` for the product launcher and runtime manifests to validate
+their dependency/workspace structure without rebuilding unrelated components.
+
 The independent archive report enumerates all members and classifies any retained
 negative fixture. Original records and previous archives are historical evidence;
 the regenerated final archives and command records supersede their alias paths.
