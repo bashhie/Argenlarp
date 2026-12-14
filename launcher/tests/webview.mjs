@@ -79,7 +79,9 @@ export async function launchWebview(exe, home, extraEnv = {}) {
     await page.waitForSelector('nav', { state: 'attached', timeout: 60000 })
     await page.waitForFunction(() => document.querySelector('#app')?.getAttribute('aria-busy') === 'false')
     assert.equal(
-      await page.evaluate(async () => (await window.__TAURI_INTERNALS__.invoke('bootstrap')).configPath),
+      path.resolve(
+        await page.evaluate(async () => (await window.__TAURI_INTERNALS__.invoke('bootstrap')).configPath),
+      ),
       path.join(home, 'launcher-config.json'),
     )
     const inspector = await browser.newBrowserCDPSession()
@@ -91,6 +93,7 @@ export async function launchWebview(exe, home, extraEnv = {}) {
       browser,
       page,
       ownedPids,
+      endpoint: endpoint.webSocketDebuggerUrl,
       async close() {
         await page
           .evaluate(() => window.__TAURI_INTERNALS__.invoke('confirm_close', { stop: false }))

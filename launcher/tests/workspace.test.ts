@@ -3,7 +3,7 @@ import test from 'node:test'
 import { accentInk } from '../src/palette.ts'
 import { shortcutChord, shortcutConflict } from '../src/shortcuts.ts'
 import type { AppState } from '../src/types.ts'
-import { profilesPage, setupPage, storagePanel, updatesPage } from '../src/workspace-pages.ts'
+import { profilesPage, savesPage, setupPage, storagePanel, updatesPage } from '../src/workspace-pages.ts'
 
 test('shortcut capture ignores unmodified typing and normalizes physical keys', () => {
   const event = { code: 'KeyP', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false }
@@ -76,4 +76,26 @@ test('storage view distinguishes an empty cache from a missing one and escapes s
   assert.match(html, /3\.4\.2/)
   assert.ok(html.includes('&lt;external&gt;'))
   assert.ok(!html.includes('D:/<cache>'))
+})
+
+test('save inventory shows installed containers, destination and pending recovery safely', () => {
+  const state = {
+    process: { active: false },
+    busy: null,
+    saves: {
+      titleId: '7952987A',
+      destination: 'D:/José/<saves>',
+      files: [{ path: 'manifest', bytes: 42 }],
+      containers: ['slot<script>'],
+      recoveryRequired: true,
+    },
+  } as unknown as AppState
+  const html = savesPage(state)
+  assert.ok(html.includes('1 files · 1 containers'))
+  assert.ok(html.includes('D:/José/&lt;saves&gt;'))
+  assert.ok(html.includes('slot&lt;script&gt;'))
+  assert.ok(html.includes('interrupted import needs recovery'))
+  assert.ok(html.includes('data-action="import-save-folder"'))
+  state.process.active = true
+  assert.match(savesPage(state), /data-action="import-saves" disabled/)
 })

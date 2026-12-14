@@ -17,7 +17,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,7 +92,16 @@ pub fn runtime_dir(exe: &Path) -> Result<PathBuf> {
 /// Side-effect-free command construction: paths and user arguments never pass
 /// through cmd.exe, PowerShell or a shell string.
 pub fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
-    let plan = compatibility::plan(config, root, kind)?;
+    prepare_command_with_capture(config, root, kind, None)
+}
+
+fn prepare_command_with_capture(config: &Config, root: &Path, kind: Kind, capture: Option<&Path>) -> Result<Command> {
+    let mut plan = compatibility::plan(config, root, kind)?;
+    if let Some(path) = capture {
+        ensure!(kind == Kind::Play && config.launch.collect_telemetry && path.is_absolute(), "Invalid capture request");
+        let at = plan.arguments.iter().position(|arg| arg == "--").unwrap_or(plan.arguments.len());
+        plan.arguments.splice(at..at, ["--performance-output".into(), path.as_os_str().to_owned()]);
+    }
     let executable = if config.paths.larp_exe.is_file() {
         crate::vodka::resolve(&config.paths.larp_exe)?
     } else {
@@ -120,6 +129,18 @@ pub fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Comma
     }
     c.args(plan.arguments).envs(plan.environment);
     Ok(c)
+}
+
+/// Resolve launch-only values after committing this launch's edits. In
+/// particular LARP_RESOLUTION must not be captured from the previous sidecar.
+fn prepare_changed_command(config: &Config, root: &Path, kind: Kind, capture: Option<&Path>, changes: &Values) -> Result<Command> {
+    if kind == Kind::Play && !changes.is_empty() {
+        let path = compatibility::settings_path(config)?;
+        let _lock = settings::write_lock(&path)?;
+        settings::save(&path, changes)?;
+    }
+    compatibility::plan(config, root, kind)?.ensure_supported()?;
+    prepare_command_with_capture(config, root, kind, capture)
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -315,12 +336,7 @@ fn read_lines(stream: impl Read, source: &'static str, send: mpsc::SyncSender<Li
 }
 pub fn append_log(file: &mut File, base: &Path, lines: &[Line]) -> Result<()> {
     if file.metadata().is_ok_and(|m| m.len() > 8 * 1024 * 1024) {
-        file.flush()?;
-        fs::copy(
-            base.join("logs/launcher.log"),
-            base.join("logs/previous-launch.log"),
-        )?;
-        file.set_len(0)?;
+        crate::process_log::rotate(file, base)?;
     }
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -420,32 +436,35 @@ impl Runner {
         let lease = crate::runtime_transaction::lock(&root)?;
         crate::runtime_transaction::recover(&root)?;
         let identity = crate::vodka::verify(&config.paths.larp_exe, kind != Kind::Inspect)?;
-        if kind == Kind::Play {
-            crate::runtime_install::validate_selected(&config)?;
-        }
         crate::diagnostics::runtime_version(&config)?;
         compatibility::plan(&config, &root, kind)?.ensure_supported()?;
-        let mut cmd = prepare_command(&config, &root, kind)?;
-        if kind == Kind::Play && config.launch.collect_telemetry {
+        let capture = if kind == Kind::Play && config.launch.collect_telemetry {
             let folder = base.join("profiles");
             fs::create_dir_all(&folder)?;
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos();
-            cmd.env(
-                "LARP_PROFILE_CSV",
-                folder.join(format!("runtime-{stamp}.csv")),
-            );
-        }
+            Some(folder.join(format!("runtime-{stamp}")))
+        } else { None };
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         ensure!(
             active.child.is_none(),
             "An Argenlarp operation is already running"
         );
-        // Never write the settings file while the game can write it.
-        if kind == Kind::Play && !changes.is_empty() {
-            settings::save(&compatibility::settings_path(&config)?, &changes)?;
+        // Never write settings while the owned game can write them. Construct
+        // argv/env only after the edits, avoiding a one-launch resolution lag.
+        let mut cmd = prepare_changed_command(&config, &root, kind, capture.as_deref(), &changes)?;
+        if kind == Kind::Play {
+            crate::runtime_install::validate_selected(&config)?;
         }
+        let requested = cmd.get_envs().find(|(k, _)| *k == "LARP_RESOLUTION")
+            .and_then(|(_, v)| v).map(|v| v.to_string_lossy().into_owned());
+        if kind == Kind::Play && let Some(size) = &requested {
+            crate::resolution_transaction::validate_display(size)?;
+        }
+        let mut output_transaction = if kind == Kind::Play {
+            crate::resolution_transaction::Transaction::begin(&compatibility::settings_path(&config)?, requested)?
+        } else { None };
         let mut log = if config.preferences.disk_logging {
             fs::create_dir_all(base.join("logs"))?;
             Some(
@@ -461,6 +480,7 @@ impl Runner {
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(error) => {
+                if let Some(t) = output_transaction.as_mut() { t.failed_startup()?; }
                 active.status = Status {
                     phase: "PROCESS_CREATION_FAILED",
                     kind: Some(kind),
@@ -530,6 +550,7 @@ impl Runner {
         let runner = self.clone();
         let base = base.to_owned();
         thread::spawn(move || {
+            let mut minimized_by_runner = false;
             let (send, recv) = mpsc::sync_channel(512);
             let errors = send.clone();
             thread::spawn(move || read_lines(stdout, "stdout", send));
@@ -568,12 +589,27 @@ impl Runner {
                 }
                 let mut a = runner.active.lock().unwrap_or_else(|e| e.into_inner());
                 for l in &lines {
-                    if kind == Kind::Play {
-                        if let Some(phase) = runtime_phase(runtime_stage, &l.text) {
+                    if let Some(t) = output_transaction.as_mut() {
+                        match t.observe(&l.text) {
+                            Ok(true) => { a.status.milestones_ms.entry("OUTPUT_PRESENTED".into()).or_insert(started.elapsed().as_millis()); }
+                            Err(e) => { a.status.message = format!("Output confirmation failed: {e:#}"); }
+                            _ => {}
+                        }
+                    }
+                    if kind == Kind::Play
+                        && let Some(phase) = runtime_phase(runtime_stage, &l.text)
+                    {
                             runtime_stage = phase;
                             stage_at = Instant::now();
                             timeout_reported = false;
                             presentation_seen |= phase == "PRESENTATION_INITIALIZED";
+                            if phase == "PRESENTATION_INITIALIZED"
+                                && config.launch.auto_minimize && !minimized_by_runner
+                                && let Some(window) = app.get_webview_window("main")
+                                && !window.is_minimized().unwrap_or(true)
+                            {
+                                minimized_by_runner = window.minimize().is_ok();
+                            }
                             a.status
                                 .milestones_ms
                                 .entry(phase.into())
@@ -583,7 +619,6 @@ impl Runner {
                                 a.status.message = message.into();
                             }
                             let _ = app.emit("process-status", &a.status);
-                        }
                     }
                     if kind == Kind::Shaders
                         && let Some((d, t)) = progress(&l.text)
@@ -652,6 +687,13 @@ impl Runner {
                     && (disconnected
                         || exited_at.is_some_and(|at| at.elapsed() > Duration::from_secs(1)))
                 {
+                    if let Some(t) = output_transaction.as_mut() {
+                        match t.failed_startup() {
+                            Ok(true) => { a.status.message.push_str("; unconfirmed output restored to last presented size (or title default)"); }
+                            Err(e) => { a.status.message.push_str(&format!("; output rollback failed: {e:#}")); }
+                            _ => {}
+                        }
+                    }
                     let completion = Line {
                         source: "launcher",
                         text: format!("{}; exit_code={:?}", a.status.message, a.status.exit_code),
@@ -675,6 +717,9 @@ impl Runner {
                     // settled, while still owning the runtime lease.
                     a.child = None;
                     a.stop_at = None;
+                    if minimized_by_runner && let Some(window) = app.get_webview_window("main") {
+                        let _ = window.unminimize();
+                    }
                     drop(lease);
                     let _ = app.emit("process-log", &[completion]);
                     let _ = app.emit("process-status", &a.status);
@@ -714,6 +759,43 @@ fn close_windows(_: u32) {}
 mod tests {
     use super::*;
     #[test]
+    fn this_launch_uses_the_new_resolution_and_rejects_invalid_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = Config::default();
+        c.paths.data_dir = dir.path().to_owned();
+        c.paths.larp_exe = "C:/Runtime/argenlarp.exe".into();
+        let root = Path::new("C:/Runtime");
+        let file = compatibility::settings_path(&c).unwrap();
+        settings::save(&file, &Values::from([("resolution".into(), "1920x1080".into())])).unwrap();
+        let changes = Values::from([("resolution".into(), "1280x720".into())]);
+        let cmd = prepare_changed_command(&c, root, Kind::Play, None, &changes).unwrap();
+        assert_eq!(cmd.get_envs().find(|(k, _)| *k == "LARP_RESOLUTION").unwrap().1.unwrap(), "1280x720");
+        let bad = Values::from([("resolution".into(), "17x0".into())]);
+        assert!(prepare_changed_command(&c, root, Kind::Play, None, &bad).is_err());
+        assert_eq!(settings::load(&file).unwrap()["resolution"], "1280x720");
+    }
+    #[test]
+    fn capture_arguments_precede_title_arguments_and_recording_modes_reach_the_runtime() {
+        let mut c = Config::default();
+        c.paths.larp_exe = "C:/Runtime/argenlarp.exe".into();
+        c.launch.title_args = vec!["two words".into()];
+        c.launch.collect_telemetry = true;
+        let output = Path::new("C:/Evidence/session with spaces");
+        for (mode, expected) in [("default", None), ("immediate", Some("0")), ("deferred", Some("1"))] {
+            c.launch.recording_mode = mode.into();
+            let plan = compatibility::plan(&c, Path::new("C:/Runtime"), Kind::Play).unwrap();
+            plan.ensure_supported().unwrap();
+            assert_eq!(plan.environment.get("LARP_DEFER_LISTS").and_then(|v| v.to_str()), expected);
+            let command = prepare_command_with_capture(&c, Path::new("C:/Runtime"), Kind::Play, Some(output)).unwrap();
+            let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+            let capture = args.iter().position(|a| a == "--performance-output").unwrap();
+            let title = args.iter().position(|a| a == "--").unwrap();
+            assert_eq!(args[capture+1], output.to_string_lossy());
+            assert!(capture < title);
+            assert_eq!(args[title+1], "two words");
+        }
+    }
+    #[test]
     fn argv_and_env_are_separate_and_unsupported_vodka_flags_are_absent() {
         let mut c = Config::default();
         c.paths.larp_exe = "C:/Runtime/argenlarp.exe".into();
@@ -743,7 +825,8 @@ mod tests {
         let cmd = prepare_command(&Config::default(), Path::new("."), Kind::Shaders).unwrap();
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args[0], "prepare-shaders");
-        assert!(args.contains(&std::ffi::OsStr::new("--pipelines")));
+        assert!(args.contains(&std::ffi::OsStr::new("--prepare-mode")));
+        assert!(args.contains(&std::ffi::OsStr::new("balanced")));
     }
     #[test]
     fn progress_matches_compatible_runtime_output() {

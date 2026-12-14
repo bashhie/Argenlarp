@@ -1,0 +1,31 @@
+{
+  "schema": "argenlarp-performance-series@1",
+  "upstream_commit": "901ec6ca149c3440dbd732abfc98f64d00438ffe",
+  "base_integration_patch_sha256": "181ada1b6893b5457e3820b719612a6767b2fd78470e5437c73d964ccc5160f6",
+  "baseline_commit": "f75779d4a4c9a3e43e282edb3d917e8e9a315271",
+   "source_tree": "9c227315cb371124ab38b7313b2b1966ccd148eb",
+  "patches": [
+    {
+      "commit": "c03554efe0f161724aeea62506706b073e9ac975",
+      "file": "0001-perf-export-native-source-frames-with-QPC-and-fence-.patch",
+      "sha256": "c97cb4e8d4c100d3f6f68b641932e649e4f8b324203e4a5dc21ab038d570bf26"
+    },
+    {
+      "commit": "0ecce6f01355a8722cf90743ee126c43597981fe",
+      "file": "0002-shader-preserve-live-read-operands-when-narrowing-de.patch",
+      "sha256": "cad8358fdf760e1029380a25269a90591909c4ca67be5a12f148171f012a5bf8"
+    },
+    {
+      "commit": "15d0498f3289f04a55aebcf5aed77da9fea75568",
+      "file": "0003-runtime-keep-driver-profile-inspection-read-only-dur.patch",
+      "sha256": "8f31815e8c8a4f49be12e7f5c9e14feeb9025a7e33442e6d967df97043b9ae11"
+    },
+    {
+      "commit": "e239f0296b580274d8f09de5fce8c1260d037f5f",
+      "file": "0004-perf-require-per-frame-dispatch-dimensions-and-captu.patch",
+      "sha256": "9904a8151efab951cbae0cb3a2606567046ec96a4c035be551cd2be2a6d7e0ab"
+    }
+  ],
+  "experimental": true,
+  "gameplay_status": "BLOCKED pending verification"
+}

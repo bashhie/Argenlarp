@@ -11,6 +11,9 @@ param(
     [int]$Height=760
 )
 $ErrorActionPreference='Stop'
+$outputPath=[IO.Path]::GetFullPath($Output)
+if(Test-Path -LiteralPath $outputPath){throw 'Capture evidence already exists; choose another output'}
+if(Test-Path -LiteralPath ($outputPath+'.jsonl')){throw 'Capture metadata already exists; choose another output'}
 $game=Get-Process -Id $GameProcess
 if($game.Path -ne $ExpectedExe){throw 'PID no longer belongs to the selected test executable.'}
 Add-Type -AssemblyName System.Drawing
@@ -102,7 +105,7 @@ if($Action -eq 'alt-tab'){
  Write-Output ([pscustomobject]@{pid=$GameProcess;action=$Action;targetLostFocus=([V2GameWindow]::GetForegroundWindow() -ne $window)}|ConvertTo-Json -Compress)
  exit 0
 }
-$codes=@{Enter=0x0D;Escape=0x1B;Up=0x26;Down=0x28;Left=0x25;Right=0x27;Space=0x20;F5=0x74;F6=0x75;F9=0x78;F10=0x79;Home=0x24;End=0x23;Q=0x51;E=0x45;F=0x46;W=0x57;A=0x41;D=0x44;S=0x53;Shift=0x10;Tab=0x09}
+$codes=@{Enter=0x0D;Escape=0x1B;Up=0x26;Down=0x28;Left=0x25;Right=0x27;Space=0x20;F5=0x74;F6=0x75;F9=0x78;F10=0x79;Home=0x24;End=0x23;Q=0x51;R=0x52;E=0x45;F=0x46;W=0x57;A=0x41;D=0x44;S=0x53;Shift=0x10;Tab=0x09}
 foreach($key in $Keys){
  if(-not $codes.ContainsKey($key)){throw "Unsupported test key $key"}
  if([V2GameWindow]::GetForegroundWindow() -ne $window){throw 'Focus changed; no further input sent.'}
@@ -124,7 +127,20 @@ $bitmap=New-Object Drawing.Bitmap $rect.Right,$rect.Bottom
 $graphics=[Drawing.Graphics]::FromImage($bitmap)
 try{
  $graphics.CopyFromScreen($point.X,$point.Y,0,0,$bitmap.Size)
- $bitmap.Save($Output,[Drawing.Imaging.ImageFormat]::Png)
+ $captureStream=[IO.File]::Open($outputPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+ try{$bitmap.Save($captureStream,[Drawing.Imaging.ImageFormat]::Png);$captureStream.Flush($true)}
+ finally{$captureStream.Dispose()}
 }finally{$graphics.Dispose();$bitmap.Dispose()}
-[pscustomobject]@{at=[DateTimeOffset]::Now.ToString('o');pid=$GameProcess;hwnd=$window.ToInt64();action=$Action;capture=$Output;keys=$Keys;foreground=$true;width=$rect.Right;height=$rect.Bottom}|ConvertTo-Json -Compress|Add-Content -LiteralPath ($Output+'.jsonl')
+$record=[pscustomobject]@{at=[DateTimeOffset]::Now.ToString('o');pid=$GameProcess;hwnd=$window.ToInt64();action=$Action;
+ capture=$outputPath;sha256=(Get-FileHash -LiteralPath $outputPath).Hash.ToLowerInvariant();
+ executable=$game.Path;executableSha256=(Get-FileHash -LiteralPath $game.Path).Hash.ToLowerInvariant();
+ processStartedUtc=$game.StartTime.ToUniversalTime().ToString('o');
+ captureMethod='Windows client rectangle CopyFromScreen; display compositor output';
+ keys=$Keys;mouseX=$MouseX;mouseY=$MouseY;holdMs=$HoldMs;foreground=$true;width=$rect.Right;height=$rect.Bottom}
+$metadataStream=[IO.File]::Open($outputPath+'.jsonl',[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+try{
+ $encoded=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress)+[Environment]::NewLine)
+ $metadataStream.Write($encoded,0,$encoded.Length)
+ $metadataStream.Flush($true)
+}finally{$metadataStream.Dispose()}
 Write-Output $Output

@@ -1,0 +1,891 @@
+From c03554efe0f161724aeea62506706b073e9ac975 Mon Sep 17 00:00:00 2001
+From: linniers-dev <nico.agustin.cba@gmail.com>
+Date: Fri, 11 Dec 2026 16:40:23 -0300
+Subject: [PATCH 1/3] perf: export native source frames with QPC and
+ fence-completed GPU spans
+
+---
+ apps/larp/build.rs                       |   3 +
+ apps/larp/src/main.rs                    |  26 +-
+ crates/larp-gpu/src/cardzones.rs         |  21 +-
+ crates/larp-gpu/src/descriptor/host.rs   |   2 +
+ crates/larp-gpu/src/dlss.rs              |   1 +
+ crates/larp-gpu/src/host.rs              |  18 +
+ crates/larp-gpu/src/lib.rs               |   1 +
+ crates/larp-gpu/src/nativeperf.rs        | 534 +++++++++++++++++++++++
+ crates/larp-gpu/src/queue.rs             |   4 +
+ crates/larp-hle/src/modules/kernel.rs    |   1 +
+ crates/larp-hle/src/modules/lifecycle.rs |   1 +
+ 11 files changed, 603 insertions(+), 9 deletions(-)
+ create mode 100644 crates/larp-gpu/src/nativeperf.rs
+
+diff --git a/apps/larp/build.rs b/apps/larp/build.rs
+index ed8290e..1bba3e3 100644
+--- a/apps/larp/build.rs
++++ b/apps/larp/build.rs
+@@ -38,6 +38,9 @@ fn main() {
+     let patch = std::env::var("ARGENLARP_PATCH_SHA256").expect("Use tools/build-argenlarp-runtime.ps1");
+     assert!(patch.len() == 64 && patch.bytes().all(|b| b.is_ascii_hexdigit()), "Invalid integration patch digest");
+     println!("cargo:rustc-env=ARGENLARP_PATCH_SHA256={patch}");
++    println!("cargo:rerun-if-env-changed=ARGENLARP_PERFORMANCE_COMMIT");
++    let performance = std::env::var("ARGENLARP_PERFORMANCE_COMMIT").unwrap_or_else(|_| "development-unverified".into());
++    println!("cargo:rustc-env=ARGENLARP_PERFORMANCE_COMMIT={performance}");
+ }
+ 
+ /// Embeds `VODKA_BUILD_ID` (set by `scripts/build-release.ps1` to the commit
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index 33780bb..9cb5931 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -44,10 +44,13 @@ static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+ #[used]
+ static INTEGRATION_ID: &str = concat!("ARGENLARP-INTEGRATION:", env!("ARGENLARP_PATCH_SHA256"), ";");
+ 
++#[used]
++static PERFORMANCE_ID: &str = concat!("ARGENLARP-PERFORMANCE:", env!("ARGENLARP_PERFORMANCE_COMMIT"), ";");
++
+ #[derive(Parser)]
+ #[command(
+     name = "argenlarp",
+-    version = "0.5.4+argenlarp.f10",
++    version = "0.5.4+argenlarp.perf-dev",
+     about = "ArgenLARP — VODKA v0.5.4 runtime with original ArgenLARP F10"
+ )]
+ struct Cli {
+@@ -154,6 +157,14 @@ enum Command {
+         /// programs share, or to run as a smaller card.
+         #[arg(long, value_name = "MB")]
+         card_budget: Option<u64>,
++        /// Export actual source-frame records and resource samples to a NEW
++        /// directory. Does not change graphics settings or enable generation.
++        #[arg(long, value_name = "DIRECTORY")]
++        performance_output: Option<PathBuf>,
++        /// Add fence-completed GPU timestamps to --performance-output. This
++        /// profiles execution with query overhead; final FPS runs omit it.
++        #[arg(long, requires = "performance_output")]
++        performance_gpu: bool,
+         /// Arguments for the title, after `--` (it reads the whole command
+         /// line; a title that relaunches itself passes some).
+         #[arg(last = true)]
+@@ -185,10 +196,11 @@ fn main() -> Result<()> {
+     // Logs the whole marker so link-time optimisation cannot drop its text.
+     tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
+     tracing::info!(integration = std::hint::black_box(INTEGRATION_ID), "ArgenLARP F10 integration");
++    tracing::info!(performance = std::hint::black_box(PERFORMANCE_ID), "experimental ArgenLARP performance runtime");
+     larp_tracy::thread_name("larp-main");
+     larp_tracy::wait_for_profiler();
+     let cli = Cli::parse();
+-    match cli.command {
++    let result = match cli.command {
+         Command::Inspect {
+             file,
+             imports,
+@@ -232,8 +244,14 @@ fn main() -> Result<()> {
+             console,
+             stream_budget,
+             card_budget,
++            performance_output,
++            performance_gpu,
+             title_args,
+         } => {
++            if let Some(directory) = performance_output {
++                larp_core::ensure_outside_repo(&directory)?;
++                larp_gpu::nativeperf::start(&directory, performance_gpu)?;
++            }
+             // Mods load before the title is mapped and started, as LarpCity's do.
+             if execute {
+                 mods::start_ultrawide(exe.parent());
+@@ -243,7 +261,9 @@ fn main() -> Result<()> {
+         }
+         Command::Config => show_config(),
+         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
+-    }
++    };
++    larp_gpu::nativeperf::finish();
++    result
+ }
+ 
+ fn show_config() -> Result<()> {
+diff --git a/crates/larp-gpu/src/cardzones.rs b/crates/larp-gpu/src/cardzones.rs
+index a4335c4..0ea5a7a 100644
+--- a/crates/larp-gpu/src/cardzones.rs
++++ b/crates/larp-gpu/src/cardzones.rs
+@@ -122,7 +122,7 @@ fn times_init(on: &OnceLock<bool>) -> bool {
+ /// Whether lists take timestamps at all in this run.
+ #[inline(always)]
+ fn on() -> bool {
+-    larp_tracy::ON || times()
++    larp_tracy::ON || times() || crate::nativeperf::gpu()
+ }
+ 
+ /// Whether a draw is marked by its pipeline and not by its targets.
+@@ -297,7 +297,7 @@ fn marked(
+     zones.key.store(key, Ordering::Relaxed);
+     let mut m = zones.marks();
+     if m.marks.is_empty() {
+-        m.on = times() || larp_tracy::connected();
++        m.on = times() || larp_tracy::connected() || crate::nativeperf::gpu();
+         if m.on && m.stamps.is_none() {
+             m.stamps = stamps(limit() as u32 + 2);
+             m.on = m.stamps.is_some();
+@@ -405,7 +405,7 @@ static SPARE: Mutex<Vec<Layer>> = Mutex::new(Vec::new());
+ /// goes to the graphics queue at once, ahead of the submission's lists;
+ /// else it runs among them. [`layer_close`] takes its last.
+ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'static str) {
+-    if !on() || !(times() || larp_tracy::connected()) {
++    if !on() || !(times() || larp_tracy::connected() || crate::nativeperf::gpu()) {
+         return;
+     }
+     let spare = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
+@@ -441,7 +441,7 @@ pub(crate) fn layer_close(list: &ID3D12GraphicsCommandList) {
+             close_on(list, &layer.zones);
+             // (A send ahead goes to its queue right after its close.)
+             if layer.ahead
+-                && times()
++                && (times() || crate::nativeperf::gpu())
+                 && let Some(host) = crate::host::host()
+             {
+                 layer.sent = Sending::now(host, crate::queues::GRAPHICS);
+@@ -515,7 +515,7 @@ thread_local! {
+ /// `queue`: noted at the first of them, for the time between lists
+ /// ([`between`]). With the sums on only.
+ pub(crate) fn sending(host: &crate::host::Host, queue: usize) {
+-    if !times() {
++    if !(times() || crate::nativeperf::gpu()) {
+         return;
+     }
+     if SENT.get().submission == 0 {
+@@ -567,7 +567,7 @@ pub(crate) fn layers_flush_prepended(host: &crate::host::Host, queue: usize) {
+     if !on() {
+         return;
+     }
+-    let sent = if times() { Sending::now(host, queue) } else { Sending::default() };
++    let sent = if times() || crate::nativeperf::gpu() { Sending::now(host, queue) } else { Sending::default() };
+     LAYERS.with(|layers| {
+         for layer in layers.borrow_mut().iter_mut().filter(|x| x.prepended) {
+             (layer.ahead, layer.prepended, layer.at, layer.queue, layer.sent) = (true, false, None, queue, sent);
+@@ -671,6 +671,15 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
+     // SAFETY: the mapped buffer the list's run copied `closed` timestamps
+     // into; the run is over.
+     let t = unsafe { std::slice::from_raw_parts(stamps.at, m.closed + usize::from(m.probed)) };
++    if crate::nativeperf::gpu() {
++        let rt_ticks = m.marks.iter().enumerate()
++            .filter(|(_, mark)| mark.name == "layer: ray-tracing structure builds")
++            .map(|(i, _)| t[i + 1].saturating_sub(t[i])).sum();
++        crate::nativeperf::landed(crate::nativeperf::GpuSpan {
++            queue, submission: sent.submission, sent_gpu: sent.clock,
++            start: t[0], end: t[m.closed - 1], rt_ticks, marks: m.marks.len(),
++        });
++    }
+     if times() {
+         sum(queue, &m.marks, t);
+         // The list's end: its close, or behind the read-back a close that
+diff --git a/crates/larp-gpu/src/descriptor/host.rs b/crates/larp-gpu/src/descriptor/host.rs
+index 77906e5..a6a4da6 100644
+--- a/crates/larp-gpu/src/descriptor/host.rs
++++ b/crates/larp-gpu/src/descriptor/host.rs
+@@ -1172,6 +1172,7 @@ impl HostHeap {
+             }
+             static ONCE: std::sync::Once = std::sync::Once::new();
+             ONCE.call_once(|| tracing::warn!(n, "dynamic descriptor slots: no free run, what asked for it is not made"));
++            crate::nativeperf::descriptor(None);
+             #[cfg(feature = "diagnostics")]
+             {
+                 use crate::copystat::{C, add};
+@@ -1183,6 +1184,7 @@ impl HostHeap {
+         #[cfg(feature = "diagnostics")]
+         crate::copystat::add(crate::copystat::C::DynamicNs, started.elapsed().as_nanos() as u64);
+         self.free.fetch_sub(n, std::sync::atomic::Ordering::Relaxed);
++        crate::nativeperf::descriptor(Some(n));
+         #[cfg(feature = "diagnostics")]
+         drawstat::free_left(self.free.load(std::sync::atomic::Ordering::Relaxed));
+         Some(self.dynamic_base + first as u32)
+diff --git a/crates/larp-gpu/src/dlss.rs b/crates/larp-gpu/src/dlss.rs
+index 709e3ed..38fceff 100644
+--- a/crates/larp-gpu/src/dlss.rs
++++ b/crates/larp-gpu/src/dlss.rs
+@@ -324,6 +324,7 @@ pub fn render_size(width: i32, height: i32) -> (i32, i32) {
+         lines.min(output / GRID).max(1) * GRID
+     };
+     let render_width = side(width);
++    crate::nativeperf::render_size(render_width, side(height));
+     if width > 0 {
+         RENDER_RATIO.store((render_width as f32 / width as f32).to_bits(), Relaxed);
+     }
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index b1bedef..6214aff 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -9382,6 +9382,17 @@ impl Host {
+         }
+     }
+ 
++    /// The same clock calibration with its QPC value retained for external ETW
++    /// correlation. Only the explicit performance capture's worker calls this.
++    pub(crate) fn performance_clock(&self, queue: usize) -> Option<(u64, u64, u64)> {
++        let (mut card, mut cpu) = (0, 0);
++        // SAFETY: plain queries of our live queue, writing two integers.
++        unsafe {
++            self.queues[queue].GetClockCalibration(&mut card, &mut cpu).ok()?;
++            Some((card, cpu, self.queues[queue].GetTimestampFrequency().ok()?))
++        }
++    }
++
+     /// Signals host queue `queue`'s fence behind what was sent to it: the
+     /// value (`submitted` is the submission lock's).
+     fn signal(&self, submitted: &mut [u64; 2], queue: usize) -> windows::core::Result<u64> {
+@@ -9407,6 +9418,7 @@ impl Host {
+         // the signal is sent.)
+         if !lists.is_empty() {
+             crate::cardzones::sending(self, queue);
++            crate::nativeperf::submitted(queue, lists.len());
+             // SAFETY: closed lists and our queue.
+             unsafe { self.queues[queue].ExecuteCommandLists(lists) };
+         }
+@@ -9931,6 +9943,7 @@ impl Host {
+         unique: bool,
+         submitted: Option<std::sync::MutexGuard<'a, [u64; 2]>>,
+     ) -> Option<(std::sync::MutexGuard<'a, [u64; 2]>, Sent)> {
++        let performance_submission = crate::nativeperf::Submission::begin();
+         sendprep::begin();
+         let queue = if late { queue } else { crate::queues::GRAPHICS };
+         // Diagnostics, with the fed heap's check: the lists' host queue,
+@@ -9947,7 +9960,9 @@ impl Host {
+         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::Begin);
+         // One submission at a time from preparation to copy-back: snapshots
+         // and the ranges shaders write are per host copy, not per submission.
++        let performance_lock = (crate::nativeperf::active() && submitted.is_none()).then(std::time::Instant::now);
+         let mut submitted = submitted.unwrap_or_else(|| self.submitted.lock().unwrap_or_else(|e| e.into_inner()));
++        performance_submission.locked(performance_lock);
+         #[cfg(feature = "diagnostics")]
+         let locked = std::time::Instant::now();
+         crate::cardmem::placeline::mover();
+@@ -10517,6 +10532,7 @@ impl Host {
+                 group += usize::from(deferred.ends_at_write);
+             }
+             SUBMISSION_US[0].fetch_add((prepared - started).saturating_sub(settled).as_micros() as u64, Ordering::Relaxed);
++            crate::nativeperf::prepared((prepared - started).saturating_sub(settled).as_micros() as u64);
+             submitting(0, 0);
+             #[cfg(feature = "diagnostics")]
+             crate::copystat::submission_ends(lock, before);
+@@ -10646,6 +10662,7 @@ impl Host {
+         FINISHED.store(this_submission, Ordering::Release);
+         let gpu = prepared.elapsed();
+         SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
++        crate::nativeperf::prepared((prepared - started).as_micros() as u64);
+         SUBMISSION_US[1].fetch_add(gpu.as_micros() as u64, Ordering::Relaxed);
+         #[cfg(feature = "diagnostics")]
+         crate::copystat::card_waited(gpu.as_micros() as u64, || {
+@@ -14390,6 +14407,7 @@ impl Host {
+         // The scene plane sets the presentation size. Overlay planes, including
+         // the Series S 4K UI, are sampled at that size when composed.
+         let size @ [width, height] = [desc.Width as u32, desc.Height];
++        crate::nativeperf::output_size(width, height);
+         if !over.is_empty() {
+             static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+             if !ONCE.swap(true, Ordering::Relaxed) {
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+index c370428..8963db2 100644
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -16,6 +16,7 @@
+ //! `present` (swap chain).
+ 
+ mod submitzones;
++pub mod nativeperf;
+ pub mod framewaits;
+ #[cfg(feature = "aftermath")]
+ mod aftermath;
+diff --git a/crates/larp-gpu/src/nativeperf.rs b/crates/larp-gpu/src/nativeperf.rs
+new file mode 100644
+index 0000000..c665a15
+--- /dev/null
++++ b/crates/larp-gpu/src/nativeperf.rs
+@@ -0,0 +1,534 @@
++//! Explicit benchmark capture, independent of the HUD and generated presents.
++//!
++//! Only a Run CLI argument starts this collector. The default path reads one
++//! atomic; it never opens files or starts a worker. The title-present hook sends
++//! fixed-size records to a bounded channel without waiting. Disk I/O, DXGI memory
++//! queries and clock calibration run on the capture worker. A full channel loses
++//! records and invalidates completeness instead of stalling the title.
++//!
++//! CPU preparation is the sum of submission preparation intervals, not the wall
++//! duration of a frame. GPU spans come from the existing fence-completed
++//! cardzones readback, not CPU fence wait duration. Their observed frame token is
++//! not an attribution of asynchronous GPU work to that frame.
++
++use std::fs::{self, File};
++use std::io::{self, BufWriter, Write};
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
++use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
++use std::sync::{Mutex, OnceLock};
++use std::thread::JoinHandle;
++use std::time::{Duration, Instant};
++
++static ACTIVE: AtomicBool = AtomicBool::new(false);
++static GPU: AtomicBool = AtomicBool::new(false);
++static LOST: AtomicU64 = AtomicU64::new(0);
++static CAPTURE: OnceLock<Capture> = OnceLock::new();
++static PREPARE_US: AtomicU64 = AtomicU64::new(0);
++static LISTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
++static EXECUTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
++static DESCRIPTOR_REQUESTS: AtomicU64 = AtomicU64::new(0);
++static DESCRIPTOR_SLOTS: AtomicU64 = AtomicU64::new(0);
++static DESCRIPTOR_REFUSALS: AtomicU64 = AtomicU64::new(0);
++static SUBMIT_WALL_US: AtomicU64 = AtomicU64::new(0);
++static SUBMIT_LOCK_US: AtomicU64 = AtomicU64::new(0);
++static OUTPUT_SIZE: AtomicU64 = AtomicU64::new(0);
++static RENDER_SIZE: AtomicU64 = AtomicU64::new(0);
++
++struct Capture {
++    sender: SyncSender<Event>,
++    worker: Mutex<Option<JoinHandle<()>>>,
++}
++
++#[derive(Clone, Copy)]
++struct Frame {
++    source_id: u64,
++    token: u64,
++    begin_qpc: u64,
++    end_qpc: u64,
++    rendered: bool,
++    prepare_us: u64,
++    lists: [u64; 2],
++    executes: [u64; 2],
++    draws: u64,
++    dispatches: u64,
++    descriptors: [u64; 3],
++    pipelines: [u64; 4],
++    generated_each: u32,
++    xess_presenting: bool,
++    submit_wall_us: u64,
++    submit_lock_us: u64,
++    output: u64,
++    render: u64,
++}
++
++#[derive(Clone, Copy)]
++pub(crate) struct GpuSpan {
++    pub queue: usize,
++    pub submission: u64,
++    pub sent_gpu: u64,
++    pub start: u64,
++    pub end: u64,
++    pub rt_ticks: u64,
++    pub marks: usize,
++}
++
++enum Event {
++    Frame(Frame),
++    Gpu(GpuSpan),
++    Stop,
++}
++
++#[inline]
++pub(crate) fn active() -> bool {
++    ACTIVE.load(Relaxed)
++}
++
++#[inline]
++pub(crate) fn gpu() -> bool {
++    active() && GPU.load(Relaxed)
++}
++
++/// Creates a NEW capture directory. An existing capture is never overwritten.
++/// `gpu_timestamps` adds query/readback work and must be identified as a profiling
++/// run rather than an uninstrumented production performance result.
++pub fn start(directory: &Path, gpu_timestamps: bool) -> io::Result<()> {
++    if CAPTURE.get().is_some() {
++        return Err(io::Error::new(
++            io::ErrorKind::AlreadyExists,
++            "a capture already started",
++        ));
++    }
++    let files = Files::create(directory)?;
++    let (sender, receiver) = mpsc::sync_channel(2048);
++    let worker = std::thread::Builder::new()
++        .name("argenlarp-performance-export".into())
++        .spawn(move || {
++            if let Err(error) = write_capture(files, receiver, gpu_timestamps) {
++                ACTIVE.store(false, Relaxed);
++                tracing::error!(%error, "performance capture incomplete; gameplay continues");
++            }
++        })?;
++    CAPTURE
++        .set(Capture {
++            sender,
++            worker: Mutex::new(Some(worker)),
++        })
++        .map_err(|_| io::Error::new(io::ErrorKind::AlreadyExists, "concurrent capture start"))?;
++    GPU.store(gpu_timestamps, Relaxed);
++    ACTIVE.store(true, Relaxed);
++    tracing::info!(path = %directory.display(), gpu_timestamps, "native source-frame performance capture started");
++    Ok(())
++}
++
++fn emit(event: Event) {
++    if let Some(capture) = CAPTURE.get() {
++        match capture.sender.try_send(event) {
++            Ok(()) => {}
++            Err(TrySendError::Full(_)) => {
++                LOST.fetch_add(1, Relaxed);
++            }
++            Err(TrySendError::Disconnected(_)) => {
++                ACTIVE.store(false, Relaxed);
++            }
++        }
++    }
++}
++
++/// Drains and closes a capture at normal runtime shutdown. Crashes leave the
++/// INCOMPLETE marker and may lose the last buffered records.
++pub fn finish() {
++    ACTIVE.store(false, Relaxed);
++    let Some(capture) = CAPTURE.get() else { return };
++    let mut worker = capture.worker.lock().unwrap_or_else(|e| e.into_inner());
++    if let Some(worker) = worker.take() {
++        // Shutdown only: backpressure here never delays an active game frame.
++        let _ = capture.sender.send(Event::Stop);
++        if worker.join().is_err() {
++            tracing::error!("performance export worker panicked; capture incomplete");
++        }
++    }
++}
++
++pub(crate) fn qpc() -> u64 {
++    let mut value = 0;
++    // SAFETY: one writable performance-counter value.
++    if unsafe { windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut value) } == 0
++    {
++        0
++    } else {
++        value.max(0) as u64
++    }
++}
++
++pub(crate) fn present_begin() -> u64 {
++    if active() { qpc() } else { 0 }
++}
++
++/// One title PresentX call, regardless of how many times an FG provider presents.
++pub(crate) fn present_end(source_id: u64, begin_qpc: u64, rendered: bool) {
++    if !active() {
++        return;
++    }
++    emit(Event::Frame(Frame {
++        source_id,
++        token: crate::frame::current(),
++        begin_qpc,
++        end_qpc: qpc(),
++        rendered,
++        prepare_us: PREPARE_US.load(Relaxed),
++        lists: LISTS.each_ref().map(|v| v.load(Relaxed)),
++        executes: EXECUTES.each_ref().map(|v| v.load(Relaxed)),
++        draws: crate::draw::drawn(),
++        dispatches: crate::draw::dispatched(),
++        descriptors: [
++            DESCRIPTOR_REQUESTS.load(Relaxed),
++            DESCRIPTOR_SLOTS.load(Relaxed),
++            DESCRIPTOR_REFUSALS.load(Relaxed),
++        ],
++        pipelines: crate::pipeline::host_counts(),
++        generated_each: crate::dlssfg::generated_each(),
++        xess_presenting: crate::xefg::presents(),
++        submit_wall_us: SUBMIT_WALL_US.load(Relaxed),
++        submit_lock_us: SUBMIT_LOCK_US.load(Relaxed),
++        output: OUTPUT_SIZE.load(Relaxed),
++        render: RENDER_SIZE.load(Relaxed),
++    }));
++}
++
++pub(crate) fn prepared(microseconds: u64) {
++    if active() {
++        PREPARE_US.fetch_add(microseconds, Relaxed);
++    }
++}
++
++pub(crate) fn submitted(queue: usize, lists: usize) {
++    if active() && queue < 2 {
++        LISTS[queue].fetch_add(lists as u64, Relaxed);
++        EXECUTES[queue].fetch_add(1, Relaxed);
++    }
++}
++
++pub(crate) fn descriptor(slots: Option<u32>) {
++    if !active() {
++        return;
++    }
++    DESCRIPTOR_REQUESTS.fetch_add(1, Relaxed);
++    match slots {
++        Some(n) => {
++            DESCRIPTOR_SLOTS.fetch_add(u64::from(n), Relaxed);
++        }
++        None => {
++            DESCRIPTOR_REFUSALS.fetch_add(1, Relaxed);
++        }
++    }
++}
++
++pub(crate) fn landed(span: GpuSpan) {
++    if gpu() {
++        emit(Event::Gpu(span));
++    }
++}
++
++/// Observed resource sizes, rather than a size inferred from the selected
++/// upscaler name. Zero means no upscaler render size was observed yet.
++pub(crate) fn output_size(width: u32, height: u32) {
++    if active() {
++        OUTPUT_SIZE.store((u64::from(width) << 32) | u64::from(height), Relaxed);
++    }
++}
++
++pub(crate) fn render_size(width: i32, height: i32) {
++    if active() && width > 0 && height > 0 {
++        RENDER_SIZE.store(((width as u64) << 32) | height as u64, Relaxed);
++    }
++}
++
++/// Host submission wall time includes waits; lock wait is reported separately.
++/// Neither is labelled GPU execution or summed with overlapping GPU spans.
++pub(crate) struct Submission(Option<Instant>);
++
++impl Submission {
++    pub(crate) fn begin() -> Self {
++        Self(active().then(Instant::now))
++    }
++
++    pub(crate) fn locked(&self, waited_since: Option<Instant>) {
++        if let Some(start) = waited_since {
++            SUBMIT_LOCK_US.fetch_add(start.elapsed().as_micros() as u64, Relaxed);
++        }
++    }
++}
++
++impl Drop for Submission {
++    fn drop(&mut self) {
++        if let Some(start) = self.0 {
++            SUBMIT_WALL_US.fetch_add(start.elapsed().as_micros() as u64, Relaxed);
++        }
++    }
++}
++
++struct Files {
++    directory: PathBuf,
++    frames: BufWriter<File>,
++    gpu: BufWriter<File>,
++    memory: BufWriter<File>,
++    clocks: BufWriter<File>,
++}
++
++impl Files {
++    fn create(directory: &Path) -> io::Result<Self> {
++        fs::create_dir(directory)?;
++        fs::write(
++            directory.join("INCOMPLETE"),
++            b"Capture has not closed normally.\n",
++        )?;
++        let make = |name: &str| File::create_new(directory.join(name)).map(BufWriter::new);
++        let mut files = Self {
++            directory: directory.to_owned(),
++            frames: make("frames.csv")?,
++            gpu: make("gpu-spans.csv")?,
++            memory: make("memory.csv")?,
++            clocks: make("clocks.csv")?,
++        };
++        writeln!(
++            files.frames,
++            "source_id,origin_token,begin_qpc,end_qpc,rendered,prepare_us_total,graphics_lists_total,compute_lists_total,graphics_executes_total,compute_executes_total,draws_total,dispatches_total,descriptor_requests_total,descriptor_slots_total,descriptor_refusals_total,pso_made_total,pso_loaded_total,pso_active,pso_pending,generated_each,xess_presenting,submit_wall_us_total,submit_lock_us_total,output_width,output_height,render_width,render_height"
++        )?;
++        writeln!(
++            files.gpu,
++            "queue,submission,sent_gpu,start_gpu,end_gpu,rt_ticks,marks,observed_qpc"
++        )?;
++        writeln!(
++            files.memory,
++            "qpc,working_set_bytes,private_bytes,physical_total_bytes,physical_available_bytes,commit_limit_bytes,commit_available_bytes,local_budget_bytes,local_used_bytes,nonlocal_budget_bytes,nonlocal_used_bytes"
++        )?;
++        writeln!(files.clocks, "queue,gpu_ticks,qpc_ticks,gpu_frequency")?;
++        Ok(files)
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        self.frames.flush()?;
++        self.gpu.flush()?;
++        self.memory.flush()?;
++        self.clocks.flush()
++    }
++}
++
++fn memory(files: &mut Files) -> io::Result<()> {
++    use windows_sys::Win32::System::{
++        ProcessStatus::{
++            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
++        },
++        SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
++        Threading::GetCurrentProcess,
++    };
++    let mut process: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
++    process.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
++    let mut system: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
++    system.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
++    // SAFETY: the current process and output packets of the declared sizes.
++    let (process_ok, system_ok) = unsafe {
++        (
++            GetProcessMemoryInfo(
++                GetCurrentProcess(),
++                (&raw mut process).cast::<PROCESS_MEMORY_COUNTERS>(),
++                process.cb,
++            ) != 0,
++            GlobalMemoryStatusEx(&mut system) != 0,
++        )
++    };
++    let value = |ok: bool, v: u64| if ok { v.to_string() } else { String::new() };
++    // Only called after receiving a frame: the host already exists. Do not
++    // initialize the device early just to sample its memory.
++    let video = crate::host::host().and_then(|h| h.video_memory());
++    let v = |i: usize| video.map(|m| m[i].to_string()).unwrap_or_default();
++    writeln!(
++        files.memory,
++        "{},{},{},{},{},{},{},{},{},{},{}",
++        qpc(),
++        value(process_ok, process.WorkingSetSize as u64),
++        value(process_ok, process.PrivateUsage as u64),
++        value(system_ok, system.ullTotalPhys),
++        value(system_ok, system.ullAvailPhys),
++        value(system_ok, system.ullTotalPageFile),
++        value(system_ok, system.ullAvailPageFile),
++        v(0),
++        v(1),
++        v(2),
++        v(3)
++    )?;
++    if gpu()
++        && let Some(host) = crate::host::host()
++    {
++        for queue in 0..2 {
++            if let Some((card, cpu, hz)) = host.performance_clock(queue) {
++                writeln!(files.clocks, "{queue},{card},{cpu},{hz}")?;
++            }
++        }
++    }
++    Ok(())
++}
++
++fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::Result<()> {
++    let mut frequency = 0;
++    // SAFETY: one writable frequency value.
++    unsafe { windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&mut frequency) };
++    let mut last_sample = Instant::now();
++    let mut has_frame = false;
++    loop {
++        match receiver.recv_timeout(Duration::from_millis(250)) {
++            Ok(Event::Frame(f)) => {
++                has_frame = true;
++                writeln!(
++                    files.frames,
++                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
++                    f.source_id,
++                    f.token,
++                    f.begin_qpc,
++                    f.end_qpc,
++                    u8::from(f.rendered),
++                    f.prepare_us,
++                    f.lists[0],
++                    f.lists[1],
++                    f.executes[0],
++                    f.executes[1],
++                    f.draws,
++                    f.dispatches,
++                    f.descriptors[0],
++                    f.descriptors[1],
++                    f.descriptors[2],
++                    f.pipelines[0],
++                    f.pipelines[1],
++                    f.pipelines[2],
++                    f.pipelines[3],
++                    f.generated_each,
++                    u8::from(f.xess_presenting),
++                    f.submit_wall_us,
++                    f.submit_lock_us,
++                    f.output >> 32,
++                    f.output & 0xffff_ffff,
++                    f.render >> 32,
++                    f.render & 0xffff_ffff
++                )?;
++            }
++            Ok(Event::Gpu(s)) => {
++                writeln!(
++                    files.gpu,
++                    "{},{},{},{},{},{},{},{}",
++                    s.queue,
++                    s.submission,
++                    s.sent_gpu,
++                    s.start,
++                    s.end,
++                    s.rt_ticks,
++                    s.marks,
++                    qpc()
++                )?;
++            }
++            Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
++            Err(mpsc::RecvTimeoutError::Timeout) => {}
++        }
++        if last_sample.elapsed() >= Duration::from_secs(1) {
++            if has_frame {
++                memory(&mut files)?;
++            }
++            files.flush()?;
++            last_sample = Instant::now();
++        }
++    }
++    files.flush()?;
++    let dropped = LOST.load(Relaxed);
++    let metadata = format!(
++        "{{\n  \"schema\": \"argenlarp-native-perf@1\",\n  \"qpc_frequency\": {frequency},\n  \"gpu_timestamps\": {gpu},\n  \"dropped_records\": {dropped},\n  \"normal_shutdown\": true,\n  \"cpu_prepare_is_cumulative_work\": true\n}}\n"
++    );
++    fs::write(files.directory.join("capture.json"), metadata)?;
++    fs::remove_file(files.directory.join("INCOMPLETE"))?;
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn an_existing_capture_is_never_overwritten() {
++        let root = std::env::temp_dir().join(format!(
++            "nativeperf-existing-{}-{}",
++            std::process::id(),
++            qpc()
++        ));
++        fs::create_dir(&root).unwrap();
++        fs::write(root.join("frames.csv"), b"retained user evidence").unwrap();
++        assert!(Files::create(&root).is_err());
++        assert_eq!(
++            fs::read(root.join("frames.csv")).unwrap(),
++            b"retained user evidence"
++        );
++        fs::remove_file(root.join("frames.csv")).unwrap();
++        fs::remove_dir(root).unwrap();
++    }
++
++    #[test]
++    fn bounded_capture_does_not_wait_for_a_consumer() {
++        let (sender, receiver) = mpsc::sync_channel(1);
++        assert!(sender.try_send(Event::Stop).is_ok());
++        assert!(matches!(
++            sender.try_send(Event::Stop),
++            Err(TrySendError::Full(_))
++        ));
++        assert!(matches!(receiver.try_recv(), Ok(Event::Stop)));
++        drop(receiver);
++        assert!(matches!(
++            sender.try_send(Event::Stop),
++            Err(TrySendError::Disconnected(_))
++        ));
++    }
++
++    #[test]
++    fn normal_close_flushes_evidence_and_removes_only_its_incomplete_marker() {
++        let root =
++            std::env::temp_dir().join(format!("nativeperf-close-{}-{}", std::process::id(), qpc()));
++        let files = Files::create(&root).unwrap();
++        let (sender, receiver) = mpsc::sync_channel(2);
++        assert!(
++            sender
++                .try_send(Event::Gpu(GpuSpan {
++                    queue: 1,
++                    submission: 7,
++                    sent_gpu: 100,
++                    start: 120,
++                    end: 150,
++                    rt_ticks: 20,
++                    marks: 2
++                }))
++                .is_ok()
++        );
++        assert!(sender.try_send(Event::Stop).is_ok());
++        write_capture(files, receiver, true).unwrap();
++        assert!(!root.join("INCOMPLETE").exists());
++        let gpu = fs::read_to_string(root.join("gpu-spans.csv")).unwrap();
++        assert_eq!(gpu.lines().count(), 2);
++        assert!(
++            gpu.lines()
++                .nth(1)
++                .unwrap()
++                .starts_with("1,7,100,120,150,20,2,")
++        );
++        assert!(
++            fs::read_to_string(root.join("capture.json"))
++                .unwrap()
++                .contains("\"normal_shutdown\": true")
++        );
++        for name in [
++            "gpu-spans.csv",
++            "frames.csv",
++            "memory.csv",
++            "clocks.csv",
++            "capture.json",
++        ] {
++            fs::remove_file(root.join(name)).unwrap();
++        }
++        fs::remove_dir(root).unwrap();
++    }
++}
+diff --git a/crates/larp-gpu/src/queue.rs b/crates/larp-gpu/src/queue.rs
+index 4ce6a55..628c616 100644
+--- a/crates/larp-gpu/src/queue.rs
++++ b/crates/larp-gpu/src/queue.rs
+@@ -1008,6 +1008,8 @@ extern "system" fn present(
+     _parameters: *const u8,
+ ) -> HRESULT {
+     larp_tracy::title_thread_name("title: presents");
++    let performance_begin = crate::nativeperf::present_begin();
++    let mut performance_rendered = false;
+     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
+     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+     #[cfg(feature = "diagnostics")]
+@@ -1106,6 +1108,7 @@ extern "system" fn present(
+                 .collect();
+             let reflex = crate::reflex::present_begin();
+             let shown = host.present(&texture, &over, frame);
++            performance_rendered = shown.is_some();
+             crate::reflex::present_end(reflex);
+             #[cfg(feature = "diagnostics")]
+             blinks(frame, resource, shown);
+@@ -1120,6 +1123,7 @@ extern "system" fn present(
+         hook();
+     }
+     // The profiler's frame: from present to present.
++    crate::nativeperf::present_end(frame, performance_begin, performance_rendered);
+     larp_tracy::frame_mark();
+     S_OK
+ }
+diff --git a/crates/larp-hle/src/modules/kernel.rs b/crates/larp-hle/src/modules/kernel.rs
+index 672b0a4..918aab8 100644
+--- a/crates/larp-hle/src/modules/kernel.rs
++++ b/crates/larp-hle/src/modules/kernel.rs
+@@ -239,6 +239,7 @@ pub extern "C" fn exit(code: i32) -> ! {
+     tracing::info!(code, from = %host::callers(), "title: exits");
+     super::gameinput::shutdown();
+     larp_gpu::pipeline::save_pipeline_cache();
++    larp_gpu::nativeperf::finish();
+     host::exit(code)
+ }
+ 
+diff --git a/crates/larp-hle/src/modules/lifecycle.rs b/crates/larp-hle/src/modules/lifecycle.rs
+index f360382..c77cafb 100644
+--- a/crates/larp-hle/src/modules/lifecycle.rs
++++ b/crates/larp-hle/src/modules/lifecycle.rs
+@@ -305,6 +305,7 @@ fn end() {
+     super::gameinput::shutdown();
+     // Compiled host pipelines kept for the next run.
+     larp_gpu::pipeline::save_pipeline_cache();
++    larp_gpu::nativeperf::finish();
+     // SAFETY: ends this process, as the console ends a suspended title.
+     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+ }

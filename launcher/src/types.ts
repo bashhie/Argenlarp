@@ -1,4 +1,17 @@
 export type Values = Record<string, string>
+export type Language =
+  | 'en'
+  | 'zh-CN'
+  | 'zh-TW'
+  | 'es'
+  | 'pt-BR'
+  | 'fr'
+  | 'de'
+  | 'ru'
+  | 'it'
+  | 'pl'
+  | 'tr'
+  | 'ko'
 export type Page =
   | 'Dashboard'
   | 'Play'
@@ -6,6 +19,7 @@ export type Page =
   | 'PC Setup'
   | 'Profiles'
   | 'Save Games'
+  | 'Mods'
   | 'Runtimes'
   | 'Diagnostics'
   | 'Keybinds'
@@ -30,6 +44,10 @@ export interface LaunchOptions {
   profile: string
   console: string
   skipIntro: boolean
+  autoMinimize: boolean
+  hidePipelineBanner: boolean
+  gameLanguage: string
+  keptMipsMb: number | null
   streamBudget: number | null
   cardBudget: number | null
   perfOverlay: string
@@ -40,6 +58,7 @@ export interface LaunchOptions {
   dlssPreset: string
   logLevel: string
   recordingMode: string
+  preparationMode?: string
   collectTelemetry: boolean
   titleArgs: string[]
 }
@@ -47,6 +66,7 @@ export interface Config {
   paths: Paths
   launch: LaunchOptions
   preferences: {
+    language: Language
     theme: string
     scale: number
     closeBehavior: string
@@ -308,6 +328,13 @@ export interface AppState {
   setupFilter?: string
   history?: HistoryEntry[]
   configBackups?: ConfigBackup[]
+  saves?: {
+    titleId: string
+    destination: string
+    files: { path: string; bytes: number }[]
+    containers: string[]
+    recoveryRequired: boolean
+  }
   recordingShortcut?: string
   releases?: Release[]
   includePrereleases?: boolean

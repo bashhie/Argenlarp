@@ -15,7 +15,7 @@ historical engineering evidence, not the final archive inspection record.
 Continued `feat/argenlarp-runtime-center` from
 `73bf4ab2060b9b1b0f05a7a65ff1d315be9ab6a0`. A checkpoint branch and binary diffs,
 304 modified/untracked source files and their SHA-256 inventory are retained at
-`C:\Users\Nico\AppData\Local\Temp\opencode\argenlarp-v2-20261210-195448`.
+`<validation-root>/argenlarp-v2-20261210-195448`.
 The earlier executable `F1AA8EEE25267C89E9FABAC9F72F2D481C37D4243E3D237239B676BDAE8878FD`
 remains in the prior runtime directory. Launcher changes were copied from the
 advanced launcher worktree after preserving its diff/inventory; that worktree

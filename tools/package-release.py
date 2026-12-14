@@ -49,6 +49,11 @@ def source_paths() -> list[Path]:
             if relative_safe(relative) and file.is_file() and not file.is_symlink():
                 result.add(file)
     reference = ROOT / "upstream/vodka"
+    # Current release source is supplied by functional-release.py's exact
+    # candidate snapshot. Keep V2 source enumeration usable without requiring
+    # an obsolete subcheckout or substituting a different source under its name.
+    if not reference.is_dir():
+        return sorted(result, key=lambda p: p.relative_to(ROOT).as_posix().lower())
     remote = subprocess.check_output(["git", "remote", "get-url", "origin"], cwd=reference, text=True).strip().removesuffix(".git")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=reference, text=True).strip()
     tag = subprocess.check_output(["git", "describe", "--tags", "--exact-match", "HEAD"], cwd=reference, text=True).strip()

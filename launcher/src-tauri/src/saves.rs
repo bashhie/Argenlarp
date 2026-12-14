@@ -96,6 +96,7 @@ pub struct Preview {
     pub files: Vec<Entry>,
     pub bytes: u64,
     pub profiles: Vec<String>,
+    pub source_format: String,
 }
 
 #[derive(Serialize)]
@@ -104,6 +105,36 @@ pub struct Imported {
     pub destination: PathBuf,
     pub backup: PathBuf,
     pub files: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listing {
+    pub title_id: String,
+    pub destination: PathBuf,
+    pub files: Vec<Entry>,
+    pub containers: Vec<String>,
+    pub recovery_required: bool,
+}
+
+pub fn list(config: &Config) -> Result<Listing> {
+    let target = Target::from_config(config)?;
+    let _lock = target.lock()?;
+    let recovery_required = target.parent.join(JOURNAL).exists();
+    let files = walk(&target.saves()).context("Reading installed saves")?;
+    let mut containers: Vec<_> = files
+        .iter()
+        .map(|entry| entry.path.split('/').take(3).collect::<Vec<_>>().join("/"))
+        .collect();
+    containers.sort();
+    containers.dedup();
+    Ok(Listing {
+        title_id: target.title_id,
+        destination: target.parent.join("saves"),
+        files,
+        containers,
+        recovery_required,
+    })
 }
 
 struct Target {
@@ -338,22 +369,23 @@ fn open_archive(path: &Path) -> Result<(ZipArchive<File>, String)> {
             .by_index(i)
             .context("Encrypted/corrupted ZIP entries are unsupported")?;
         let name = std::str::from_utf8(entry.name_raw()).context("ZIP paths must be UTF-8")?;
-        valid_path(name)?;
-        ensure!(
-            !entry.is_dir() && entry.enclosed_name().is_some(),
-            "Only explicit regular save files are supported"
-        );
+        valid_path(name.trim_end_matches('/'))?;
+        ensure!(entry.enclosed_name().is_some(), "Unsafe ZIP member path");
         ensure!(
             entry
                 .unix_mode()
-                .is_none_or(|mode| mode & 0o170000 == 0 || mode & 0o170000 == 0o100000),
+                .is_none_or(|mode| matches!(mode & 0o170000, 0 | 0o100000 | 0o040000)),
             "ZIP links and special files are unsupported"
         );
         ensure!(!entry.encrypted(), "Encrypted ZIPs are unsupported");
         ensure!(
-            names.insert(name.to_ascii_lowercase()),
+            names.insert(name.trim_end_matches('/').to_ascii_lowercase()),
             "Duplicate or case-conflicting ZIP paths"
         );
+        if entry.is_dir() {
+            ensure!(entry.size() == 0, "ZIP directory contains data");
+            continue;
+        }
         ensure!(
             entry.size() <= MAX_FILE
                 && (entry.size() <= (1 << 20)
@@ -385,6 +417,11 @@ fn manifest(zip: &mut ZipArchive<File>, title: &str) -> Result<Manifest> {
         "Expanded manifest too large"
     );
     let manifest: Manifest = serde_json::from_slice(&json).context("Invalid save manifest")?;
+    validate_manifest(&manifest, title)?;
+    Ok(manifest)
+}
+
+fn validate_manifest(manifest: &Manifest, title: &str) -> Result<()> {
     ensure!(
         manifest.format == "ArgenLARP-Save-Backup"
             && manifest.schema_version == 1
@@ -392,7 +429,7 @@ fn manifest(zip: &mut ZipArchive<File>, title: &str) -> Result<Manifest> {
         "Unsupported archive schema or save integration; only schema 1 is supported"
     );
     ensure!(
-        manifest.title_id == title,
+        manifest.title_id.eq_ignore_ascii_case(title),
         "This save belongs to a different game/title ID"
     );
     ensure!(
@@ -436,8 +473,13 @@ fn manifest(zip: &mut ZipArchive<File>, title: &str) -> Result<Manifest> {
                         .is_ok_and(|n| parts[4] == n.to_string())),
             "Archive contains data outside the committed XGameSave layout"
         );
+        ensure!(
+            parts[0] == "0009000000000001",
+            "Save profile {} is not the runtime's local user (0009000000000001); an explicit profile conversion is required",
+            parts[0]
+        );
     }
-    Ok(manifest)
+    Ok(())
 }
 
 fn transfer(
@@ -445,55 +487,264 @@ fn transfer(
     manifest: &Manifest,
     destination: Option<&Path>,
 ) -> Result<()> {
+    transfer_zip(zip, manifest, &format!("{PREFIX}saves/"), destination)
+}
+
+fn transfer_zip(
+    zip: &mut ZipArchive<File>,
+    manifest: &Manifest,
+    prefix: &str,
+    destination: Option<&Path>,
+) -> Result<()> {
+    let files = (0..zip.len()).try_fold(0usize, |count, i| -> Result<_> {
+        Ok(count + usize::from(!zip.by_index(i)?.is_dir()))
+    })?;
     ensure!(
-        zip.len() == manifest.files.len() + 1,
+        files == manifest.files.len() + usize::from(prefix == format!("{PREFIX}saves/")),
         "ZIP contains missing or unlisted files"
     );
     for expected in &manifest.files {
         let mut input = zip
-            .by_name(&format!("{PREFIX}saves/{}", expected.path))
+            .by_name(&format!("{prefix}{}", expected.path))
             .context("Manifest member is missing")?;
         ensure!(
             input.size() == expected.bytes,
             "ZIP and manifest file sizes disagree"
         );
-        let mut output = if let Some(root) = destination {
-            let path = root.join(&expected.path);
-            fs::create_dir_all(path.parent().context("Save member has no parent")?)?;
-            no_links(&path)?;
-            Some(OpenOptions::new().write(true).create_new(true).open(path)?)
-        } else {
-            None
-        };
-        let mut hash = Sha256::new();
-        let mut count = 0u64;
-        let mut bytes = [0u8; 65536];
-        loop {
-            let n = input.read(&mut bytes)?; // reads to EOF, including ZIP CRC validation
-            if n == 0 {
-                break;
-            }
-            count += n as u64;
-            ensure!(
-                count <= expected.bytes,
-                "Actual expanded data exceeds declared size"
-            );
-            hash.update(&bytes[..n]);
-            if let Some(output) = &mut output {
-                output.write_all(&bytes[..n])?;
-            }
-        }
-        ensure!(
-            count == expected.bytes
-                && format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&expected.sha256),
-            "Save size/SHA-256 verification failed: {}",
-            expected.path
-        );
-        if let Some(output) = output {
-            output.sync_all()?;
-        }
+        transfer_member(&mut input, expected, destination)?;
     }
     Ok(())
+}
+
+fn transfer_member(
+    input: &mut impl Read,
+    expected: &Entry,
+    destination: Option<&Path>,
+) -> Result<()> {
+    let mut output = if let Some(root) = destination {
+        let path = root.join(&expected.path);
+        fs::create_dir_all(path.parent().context("Save member has no parent")?)?;
+        no_links(&path)?;
+        Some(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .with_context(|| format!("Creating staged save {}", path.display()))?,
+        )
+    } else {
+        None
+    };
+    let mut hash = Sha256::new();
+    let mut count = 0u64;
+    let mut bytes = [0u8; 65536];
+    loop {
+        let n = input.read(&mut bytes)?; // reads to EOF, including ZIP CRC validation
+        if n == 0 {
+            break;
+        }
+        count += n as u64;
+        ensure!(
+            count <= expected.bytes,
+            "Actual expanded data exceeds declared size"
+        );
+        hash.update(&bytes[..n]);
+        if let Some(output) = &mut output {
+            output.write_all(&bytes[..n])?;
+        }
+    }
+    ensure!(
+        count == expected.bytes
+            && format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&expected.sha256),
+        "Save size/SHA-256 verification failed: {}",
+        expected.path
+    );
+    if let Some(output) = output {
+        output.sync_all()?;
+    }
+    Ok(())
+}
+
+enum Content {
+    Zip(ZipArchive<File>, String),
+    Folder(PathBuf),
+}
+
+struct Source {
+    content: Content,
+    manifest: Manifest,
+    digest: String,
+    format: &'static str,
+}
+
+impl Source {
+    fn open(target: &Target, path: &Path) -> Result<Self> {
+        ensure!(
+            path.is_absolute(),
+            "Choose an absolute save ZIP or folder path"
+        );
+        no_links(path)?;
+        let (content, manifest, digest, format) = if path.is_dir() {
+            let candidates = [
+                path.join(&target.title_id).join("saves"),
+                path.join("saves"),
+            ];
+            let roots: Vec<_> = candidates.into_iter().filter(|p| p.is_dir()).collect();
+            ensure!(
+                roots.len() <= 1,
+                "Ambiguous save folder; select its saves directory"
+            );
+            let root = roots.into_iter().next().unwrap_or_else(|| path.to_owned());
+            if root.file_name().is_some_and(|n| n == "saves")
+                && let Some(title) = root
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|n| n.to_str())
+                && title.len() == 8 && title.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                ensure!(
+                    title.eq_ignore_ascii_case(&target.title_id),
+                    "This save folder belongs to a different game/title ID"
+                );
+            }
+            let files = walk(&root).context("Reading source save folder")?;
+            let digest = revision(&files)?;
+            (
+                Content::Folder(root),
+                native_manifest(&target.title_id, files),
+                digest,
+                "XGameSave folder",
+            )
+        } else {
+            let (mut zip, digest) = open_archive(path).context("Opening save ZIP")?;
+            if zip.index_for_name(MANIFEST).is_some() {
+                let manifest = manifest(&mut zip, &target.title_id)?;
+                (
+                    Content::Zip(zip, format!("{PREFIX}saves/")),
+                    manifest,
+                    digest,
+                    "ArgenLARP backup ZIP",
+                )
+            } else {
+                let mut files = Vec::new();
+                let mut selected_prefix = None;
+                for i in 0..zip.len() {
+                    let mut entry = zip.by_index(i)?;
+                    if entry.is_dir() {
+                        continue;
+                    }
+                    let name = entry.name().to_owned();
+                    let parts: Vec<_> = name.split('/').collect();
+                    let prefix = match parts.len() {
+                        5 => String::new(),
+                        6 if parts[0] == "saves" => "saves/".into(),
+                        7 if parts[1] == "saves" => {
+                            ensure!(
+                                parts[0].eq_ignore_ascii_case(&target.title_id),
+                                "This save ZIP belongs to a different game/title ID"
+                            );
+                            format!("{}/saves/", parts[0])
+                        }
+                        _ => bail!(
+                            "Unsupported save ZIP. Select an ArgenLARP backup or a committed XGameSave tree (profile/service/container/vN/files). Raw game saves and other archive formats require conversion."
+                        ),
+                    };
+                    ensure!(
+                        selected_prefix.as_ref().is_none_or(|p| p == &prefix),
+                        "Mixed save ZIP roots are unsupported"
+                    );
+                    selected_prefix = Some(prefix.clone());
+                    files.push(Entry {
+                        path: name[prefix.len()..].into(),
+                        bytes: entry.size(),
+                        sha256: sha256(&mut entry)?,
+                    });
+                }
+                (
+                    Content::Zip(zip, selected_prefix.unwrap_or_default()),
+                    native_manifest(&target.title_id, sorted(files)),
+                    digest,
+                    "XGameSave ZIP",
+                )
+            }
+        };
+        // A source inside the live tree would be moved by the replacement.
+        let live = target.parent.canonicalize()?.join("saves");
+        let source_path = match &content {
+            Content::Folder(root) => root,
+            _ => path,
+        }
+        .canonicalize()?;
+        let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+        let source_cmp = PathBuf::from(lower(&source_path));
+        let live_cmp = PathBuf::from(lower(&live));
+        ensure!(
+            !source_cmp.starts_with(&live_cmp)
+                && !(matches!(content, Content::Folder(_)) && live_cmp.starts_with(&source_cmp)),
+            "Choose a source outside the destination saves; the original import source must remain untouched"
+        );
+        validate_manifest(&manifest, &target.title_id)?;
+        let mut source = Self {
+            content,
+            manifest,
+            digest,
+            format,
+        };
+        source.transfer(None)?;
+        validate_container_manifests(&source.manifest.files.clone(), |name| {
+            source.read_manifest(name)
+        })?;
+        Ok(source)
+    }
+
+    fn transfer(&mut self, destination: Option<&Path>) -> Result<()> {
+        match &mut self.content {
+            Content::Zip(zip, prefix) => transfer_zip(zip, &self.manifest, prefix, destination),
+            Content::Folder(root) => {
+                for expected in &self.manifest.files {
+                    transfer_member(
+                        &mut read_locked(&root.join(&expected.path))?,
+                        expected,
+                        destination,
+                    )?;
+                }
+                ensure!(
+                    walk(root)? == self.manifest.files,
+                    "Source saves changed while reading; import cancelled"
+                );
+                Ok(())
+            }
+        }
+    }
+
+    fn read_manifest(&mut self, name: &str) -> Result<Vec<u8>> {
+        let mut input: Box<dyn Read + '_> = match &mut self.content {
+            Content::Zip(zip, prefix) => Box::new(zip.by_name(&format!("{prefix}{name}"))?),
+            Content::Folder(root) => Box::new(read_locked(&root.join(name))?),
+        };
+        let mut bytes = Vec::new();
+        input
+            .by_ref()
+            .take(MAX_MANIFEST + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= MAX_MANIFEST,
+            "Container manifest exceeds 1 MiB"
+        );
+        Ok(bytes)
+    }
+}
+
+fn native_manifest(title: &str, files: Vec<Entry>) -> Manifest {
+    Manifest {
+        format: "ArgenLARP-Save-Backup".into(),
+        schema_version: 1,
+        integration: "xgamesave-v1".into(),
+        runtime_version: env!("CARGO_PKG_VERSION").into(),
+        title_id: title.into(),
+        exported_at: history::now(),
+        files,
+    }
 }
 
 fn preview_at(target: &Target, archive: &Path) -> Result<Preview> {
@@ -501,34 +752,22 @@ fn preview_at(target: &Target, archive: &Path) -> Result<Preview> {
         !target.parent.join(JOURNAL).exists(),
         "An interrupted import needs recovery before proceeding"
     );
-    let (mut zip, archive_sha256) = open_archive(archive)?;
+    let source = Source::open(target, archive)?;
     let existing = walk(&target.saves())?;
     let mut preview = Preview {
         supported: false,
         reason: None,
         title_id: target.title_id.clone(),
         destination: target.saves(),
-        archive_sha256,
+        archive_sha256: source.digest,
         target_revision: revision(&existing)?,
         existing_files: existing.len(),
         files: Vec::new(),
         bytes: 0,
         profiles: Vec::new(),
+        source_format: source.format.into(),
     };
-    if zip.index_for_name(MANIFEST).is_none() {
-        preview.reason = Some("No ArgenLARP manifest. Preview only; an explicit supported mapping is required. No destination will be modified.".into());
-        for i in 0..zip.len() {
-            let entry = zip.by_index(i)?;
-            preview.files.push(Entry {
-                path: entry.name().into(),
-                bytes: entry.size(),
-                sha256: String::new(),
-            });
-        }
-        return Ok(preview);
-    }
-    let manifest = manifest(&mut zip, &target.title_id)?;
-    transfer(&mut zip, &manifest, None)?;
+    let manifest = source.manifest;
     preview.profiles = manifest
         .files
         .iter()
@@ -622,7 +861,6 @@ fn import_at(
     confirmed: bool,
     checkpoint: impl Fn(&str) -> Result<()>,
 ) -> Result<Imported> {
-    recover_at(target)?;
     let preview = preview_at(target, path)?;
     ensure!(
         preview.supported,
@@ -652,18 +890,19 @@ fn import_at(
     fs::create_dir_all(&backup)?;
     let staged = backup.join("staged");
     fs::create_dir(&staged)?;
-    let (mut zip, digest) = open_archive(path)?;
+    let mut source = Source::open(target, path)?;
     ensure!(
-        digest == archive_digest,
+        source.digest == archive_digest,
         "Archive changed before extraction"
     );
-    let manifest = manifest(&mut zip, &target.title_id)?;
-    transfer(&mut zip, &manifest, Some(&staged))?;
+    source.transfer(Some(&staged))?;
+    let manifest = source.manifest;
     validate_containers(&staged, &manifest.files)?;
     ensure!(
         walk(&staged)? == sorted(manifest.files.clone()),
         "Staged save tree differs from manifest"
     );
+    checkpoint("after-staging")?;
     let live = target.saves();
     no_links(&live)?;
     ensure!(
@@ -728,6 +967,7 @@ pub fn import(
     import_at(&target, path, archive_digest, revision, confirmed, |_| {
         Ok(())
     })
+    .with_context(|| format!("Importing {} into {}. Check access permissions and close applications locking these files", path.display(), target.saves().display()))
 }
 
 fn sorted(mut files: Vec<Entry>) -> Vec<Entry> {
@@ -739,6 +979,20 @@ fn sorted(mut files: Vec<Entry>) -> Vec<Entry> {
 // exactly the numbered blobs it names. Importing a valid ZIP must not install
 // a structurally broken save that XGameSave would later prune.
 fn validate_containers(root: &Path, entries: &[Entry]) -> Result<()> {
+    validate_container_manifests(entries, |name| {
+        let path = root.join(name);
+        ensure!(
+            fs::metadata(&path)?.len() <= MAX_MANIFEST,
+            "Container manifest exceeds 1 MiB"
+        );
+        Ok(fs::read(path)?)
+    })
+}
+
+fn validate_container_manifests(
+    entries: &[Entry],
+    mut read: impl FnMut(&str) -> Result<Vec<u8>>,
+) -> Result<()> {
     let mut containers: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     for entry in entries {
         let (dir, file) = entry
@@ -755,12 +1009,7 @@ fn validate_containers(root: &Path, entries: &[Entry]) -> Result<()> {
             files.contains("manifest"),
             "Save container has no committed manifest"
         );
-        let path = root.join(&dir).join("manifest");
-        ensure!(
-            fs::metadata(&path)?.len() <= MAX_MANIFEST,
-            "Container manifest exceeds 1 MiB"
-        );
-        let data = fs::read(path)?;
+        let data = read(&format!("{dir}/manifest"))?;
         let mut at = 0usize;
         let mut strings = Vec::new();
         while at < data.len() {
@@ -777,6 +1026,22 @@ fn validate_containers(root: &Path, entries: &[Entry]) -> Result<()> {
         ensure!(
             strings.len() >= 2,
             "Container manifest has no name/display name"
+        );
+        let hash = strings[0].bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        });
+        let mut readable: String = strings[0]
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        readable.truncate(100);
+        let actual = dir.split('/').nth(2).context("Missing container folder")?;
+        ensure!(
+            actual.eq_ignore_ascii_case(&format!("{readable}~{hash:016x}")),
+            "Container folder does not match its manifest name; the game would ignore this save: {dir}"
         );
         let blobs = strings.len() - 2;
         ensure!(

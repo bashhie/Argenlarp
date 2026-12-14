@@ -3,13 +3,17 @@
 mod compatibility;
 mod config;
 mod diagnostics;
+mod disk_space;
 mod hardware;
 mod history;
+mod mods;
 mod inherited;
 mod package_cache;
 mod packages;
 mod pcsetup;
 mod process;
+mod resolution_transaction;
+mod process_log;
 mod runtime_install;
 mod runtime_transaction;
 mod runtimes;
@@ -17,6 +21,7 @@ mod saves;
 mod settings;
 mod toolkit;
 mod updater;
+mod updater_signature;
 mod vodka;
 use anyhow::{Context, Result, ensure};
 use config::Config;
@@ -44,6 +49,8 @@ impl CommandError {
     }
 }
 type Reply<T> = std::result::Result<T, CommandError>;
+#[tauri::command]
+fn mod_inventory(config: Config) -> Reply<mods::Inventory> { reply(mods::inventory(&config)) }
 fn reply<T>(result: Result<T>) -> Reply<T> {
     result.map_err(|e| CommandError {
         code: "operation_failed",
@@ -203,6 +210,19 @@ async fn import_graphics_profile(path: PathBuf) -> Reply<toolkit::ProfileFile> {
     async_runtime::spawn_blocking(move || reply(toolkit::import_profile(&path)))
         .await
         .map_err(CommandError::worker)?
+}
+
+#[tauri::command]
+async fn list_saves(state: State<'_, Launcher>, config: Config) -> Reply<saves::Listing> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let _guard = state.settings_io.lock().unwrap_or_else(|e| e.into_inner());
+        reply((|| {
+            ensure!(!state.runner.busy(), "Close the game before reading saves");
+            saves::ensure_no_legacy_game()?;
+            saves::list(&config)
+        })())
+    }).await.map_err(CommandError::worker)?
 }
 
 #[tauri::command]
@@ -787,11 +807,13 @@ fn main() {
             bootstrap,
             frontend_ready,
             hardware_info,
+            mod_inventory,
             pc_setup,
             launch_history,
             configuration_backups,
             backup_configuration,
             restore_configuration,
+            list_saves,
             preview_save_zip,
             import_save_zip,
             export_save_zip,

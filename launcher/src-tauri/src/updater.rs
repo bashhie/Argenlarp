@@ -53,6 +53,25 @@ struct ApiRelease {
     published_at: Option<String>,
     assets: Vec<ApiAsset>,
 }
+
+fn authenticate(release: &ApiRelease, asset: &ApiAsset, hash: &str) -> Result<()> {
+    let key = crate::updater_signature::trusted_key()?;
+    let metadata = |name: &str| -> Result<Vec<u8>> {
+        let entry = release.assets.iter().find(|a| a.name == name)
+            .with_context(|| format!("Release lacks authenticated update metadata: {name}"))?;
+        let url = Url::parse(&entry.browser_download_url)?;
+        ensure!(url.scheme() == "https" && url.host_str() == Some("github.com")
+            && url.path().starts_with("/bashhie/Argenlarp/releases/download/"), "Untrusted signature source");
+        let mut bytes = Vec::new();
+        client()?.get(url).send()?.error_for_status()?.take(32 * 1024 + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= 32 * 1024, "Update authentication metadata exceeds its limit");
+        Ok(bytes)
+    };
+    let manifest = metadata("ArgenLARP-Update-Manifest.json")?;
+    let signature = metadata("ArgenLARP-Update-Manifest.sig")?;
+    crate::updater_signature::verify(&key, &manifest, std::str::from_utf8(&signature)?,
+        &release.tag_name, &asset.name, asset.size, hash)
+}
 fn client() -> Result<Client> {
     Ok(Client::builder()
         .user_agent(concat!("ArgenLARP-Launcher/", env!("CARGO_PKG_VERSION")))
@@ -145,11 +164,12 @@ pub fn download(
     cancel: &AtomicBool,
 ) -> Result<PathBuf> {
     // Re-fetch official metadata; the frontend cannot supply a download URL/hash.
-    let asset = releases()?
-        .into_iter()
-        .filter(|r| !r.draft)
-        .flat_map(|r| r.assets)
-        .find(|a| a.id == asset_id)
+    let releases = releases()?;
+    let release = releases
+        .iter()
+        .find(|r| !r.draft && r.assets.iter().any(|a| a.id == asset_id))
+        .context("The selected release asset is no longer available")?;
+    let asset = release.assets.iter().find(|a| a.id == asset_id)
         .context("The selected release asset is no longer available")?;
     ensure!(
         package(&asset.name) && asset.size > 0 && asset.size <= MAX_PACKAGE,
@@ -162,6 +182,7 @@ pub fn download(
         hash == expected,
         "The release digest changed. Check releases again before downloading."
     );
+    authenticate(release, asset, &hash)?;
     let url = Url::parse(&asset.browser_download_url)?;
     ensure!(
         url.scheme() == "https"
@@ -173,6 +194,7 @@ pub fn download(
     );
     let directory = base.join("updates");
     fs::create_dir_all(&directory)?;
+    crate::disk_space::preflight(&directory, asset.size)?;
     let destination = directory.join(format!("{}-{}", asset.id, asset.name));
     let mut file = tempfile::NamedTempFile::new_in(&directory)?;
     let mut response = client()?.get(url).send()?.error_for_status()?;
@@ -219,7 +241,7 @@ pub fn download(
     );
     file.as_file().sync_all()?;
     file.persist(&destination)?;
-    let receipt = serde_json::json!({"source":asset.browser_download_url,"sha256":hash,"bytes":received,"verifiedAt":crate::history::now(),"installation":"manual; configuration stays in launcher home"});
+    let receipt = serde_json::json!({"source":asset.browser_download_url,"sha256":hash,"bytes":received,"verifiedAt":crate::history::now(),"publisher":"ArgenLARP Ed25519 build-time trust root","release":release.tag_name,"installation":"manual; configuration stays in launcher home"});
     crate::settings::atomic_write(
         &destination.with_extension("verified.json"),
         &serde_json::to_vec_pretty(&receipt)?,
@@ -228,7 +250,7 @@ pub fn download(
         "update-progress",
         Progress {
             id: "update",
-            message: "SHA-256 verified · ready for manual upgrade",
+            message: "Publisher signature and SHA-256 verified · ready for manual upgrade",
             bytes: received,
             total: asset.size,
         },

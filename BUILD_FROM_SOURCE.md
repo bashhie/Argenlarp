@@ -1,102 +1,75 @@
-# Build the delivered ArgenLARP source snapshot
+# Build ArgenLARP V3 (3.0.0-rc.1 / VODKA 0.7)
 
-This archive contains the parent ArgenLARP tree, the complete pristine VODKA
-v0.5.4 source, launcher source and lockfiles, the exact integration patch and
-all native UI tests. No Git history is needed to inspect or compile it.
-`SOURCE-MANIFEST.json` identifies every archived source file, the uncommitted
-snapshot, integration patch, runtime build and paired launcher.
+Use a new checkout and separate output directories. The historical root runtime
+is not the candidate runtime. Rust 1.98.1 MSVC, Windows SDK/C++ tools, DXC,
+Python, Node, pnpm and WebView2 are needed on Windows.
 
-Use Windows x64, Rust **1.98.1** with the MSVC target, Microsoft C++ Build
-Tools and Windows SDK, DXC, Git, Python 3.11+, Node and pnpm. The CPU target
-is x86-64-v3. Cargo and pnpm obtain the dependencies pinned by the included
-lockfiles; Microsoft WebView2 and Visual C++ x64 are runtime prerequisites.
+Windows workflows use physical C: and D: paths. Build helpers resolve relative
+arguments from this product root, and reject ambiguous drive-relative paths.
+Use `-PublicPaths` when producing distributable binaries; see
+[the path procedure](docs/v3-drive-normalization.md) for compiler mappings and
+preserving existing Cargo/Rustup caches without drive-letter aliases.
 
-## Build directly from the archive
+1. Clone `https://github.com/skuza-oss/vodka.git` into a reference directory and
+   check out `ad61e45734ef790fe2de3f16e425eb566e48fc2d` detached. Keep it clean.
+2. Add a new detached worktree at the same commit. Apply
+   `argenlarp-integration/vodka07/runtime.patch`, followed by
+   `argenlarp-integration/whiskey/candidate.patch`. The foundation patch hash is
+   `bb89fb4f89028b412ab6e6dbfc8f057f2d5681c99309663b32f6ce3cfd5897ed`.
+3. Verify the additional patch against
+   `argenlarp-integration/whiskey/provenance.json` and every final source hash.
+   Never regenerate provenance to approve unexplained changes.
+4. Set `ARGENLARP_PATCH_SHA256` to the foundation digest and
+   `ARGENLARP_RENDERER_PATCH_SHA256` to the additional-patch digest. Set
+   `VODKA_BUILD_ID` to a unique `ad61e45734ef-...` identifier.
+5. Set `CARGO_TARGET_DIR` outside source; release flags are
+   `RUSTFLAGS=-C target-cpu=x86-64-v3`, `CARGO_PROFILE_RELEASE_LTO=fat`,
+   `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`. Run:
 
-Extract the archive and run these commands from `ARGENLARP-SOURCE` in a
-Developer PowerShell with the C++ toolchain available. Choose a new external
-build directory; preserve the supplied pristine `upstream/vodka` snapshot.
+   ```powershell
+   cargo build --release --locked -p larp --bin argenlarp --target x86_64-pc-windows-msvc
+   cargo test --locked -p larp-hle -p larp-gpu -p larp-shader -p larp-pipeline -- --test-threads=1
+   ```
 
-```powershell
-$sourceRoot = (Get-Location).Path
-$buildRoot = 'C:/ArgenLARP-build-from-source'
-New-Item -ItemType Directory $buildRoot -ErrorAction Stop
-Copy-Item upstream/vodka "$buildRoot/derived" -Recurse
-git -C "$buildRoot/derived" init --quiet
-git -C "$buildRoot/derived" apply --check "$sourceRoot/argenlarp-integration/f10-integration/argenlarp-runtime.patch"
-git -C "$buildRoot/derived" apply "$sourceRoot/argenlarp-integration/f10-integration/argenlarp-runtime.patch"
-$port = Get-Content argenlarp-integration/f10-integration/port-provenance.json -Raw | ConvertFrom-Json
-$env:ARGENLARP_PATCH_SHA256 = $port.patch_sha256
-$env:VODKA_BUILD_ID = '901ec6ca149c-' + [DateTimeOffset]::UtcNow.ToString('yyyyMMddHHmmss')
-$env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
-$env:CARGO_TARGET_DIR = "$buildRoot/runtime-target"
-$env:CARGO_PROFILE_RELEASE_LTO = 'fat'
-$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
-Push-Location "$buildRoot/derived"
-cargo build --release --locked -p larp --bin argenlarp --target x86_64-pc-windows-msvc
-if ($LASTEXITCODE) { throw 'Runtime build failed' }
-cargo test --locked -p larp-gpu -p larp-hle --lib --target x86_64-pc-windows-msvc argenlarp -- --test-threads=1
-if ($LASTEXITCODE) { throw 'Native UI tests failed' }
-Pop-Location
-& "$buildRoot/runtime-target/x86_64-pc-windows-msvc/release/argenlarp.exe" --version
-```
+6. Agility root-signature tests require
+   `ARGENLARP_TEST_AGILITY=<absolute directory containing D3D12Core.dll>\`.
+   Hardware/interactive ignored tests must be invoked explicitly and recorded
+   separately. Do not count ignored tests as passing.
+7. Stage the built executable, matching source-built `target/shader-replace`
+   files and pinned dependencies from VODKA's `scripts/get-runtimes.ps1`, with
+   publisher licenses. Use a new directory; do not overwrite installed packs.
+8. Build the existing launcher with `pnpm install --frozen-lockfile`, `pnpm test`,
+   `pnpm typecheck`, `pnpm lint`, `pnpm build`; then Cargo/Tauri with an embedded
+   exact runtime hash, manifest hash, runtime source commit and source-tree hash
+    (`ARGENLARP_VODKA_SHA256`, `ARGENLARP_VODKA_MANIFEST_SHA256`,
+     `ARGENLARP_RUNTIME_SOURCE_COMMIT`, `ARGENLARP_RUNTIME_SOURCE_TREE`).
 
-This produces the real `argenlarp.exe` and compiles the replacement shaders
-under `derived/target/shader-replace`. It never builds the historical root
-runtime as the product. A new build ID and platform tooling can change the
-executable hash; binary bit-for-bit reproducibility is not claimed.
-Initializing the separate derived repository prevents Git from inheriting an
-unrelated parent repository and silently skipping patch paths. No commit or
-Git history is needed for this snapshot build.
+The Developer archive also includes the exact derived runtime under
+`source/runtime` and product inputs under `source/product`. Build the runtime
+from that derived directory, using the two recorded patch digests; it already
+contains both patches. `tools/v3-runtime.py` is an incremental helper for the
+previous continuation, not a replacement for applying the sealed patches to
+pristine VODKA. Offline benchmarking uses disposable caches only:
+`tools/v3-benchmark.py --before <baseline-exe> --after <candidate-exe>
+--corpus <private-extracted-shaders> --output <new-directory> --count 128`.
+The benchmark interleaves both implementations with five warm runs per profile;
+`--repeats` can increase that count. Driver-global caches are never cleared, so
+the first run is cold only for the disposable application cache.
+Never distribute the private benchmark corpus. The new code does not change
+shader translation output; wave32/wave64 settings remain part of their existing
+cache identities.
 
-To compile the launcher against the **delivered** runtime manifest, extract
-the accompanying release archive and set `runtimeRoot` to its `runtime`
-directory. The source snapshot's launcher is compiled against the included
-upstream settings schema.
+The current helpers are `tools/build-argenlarp-runtime.ps1 -Candidate`,
+`tools/verify-functional-source.py`, `tools/functional-release.py stage`, and
+`tools/perf100/build-matched-launcher.ps1`. The latter verifies the 0.7 runtime
+manifest before binding the Release launcher. `functional-release.py package`
+creates Release/Developer ZIPs from that same pair and verifies clean extraction.
+Historical V2 packagers retain their original pins and are not substituted for
+the current source contract. The separate candidate patch restores F9 and adds
+the output/presentation repairs; the original foundation remains immutable.
 
-```powershell
-$runtimeRoot = 'C:/ArgenLARP-release/ArgenLARP/runtime'
-$env:ARGENLARP_VODKA_SHA256 = (Get-FileHash "$runtimeRoot/argenlarp.exe").Hash.ToLowerInvariant()
-$env:ARGENLARP_VODKA_MANIFEST_SHA256 = (Get-FileHash "$runtimeRoot/runtime-manifest.json").Hash.ToLowerInvariant()
-Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
-Remove-Item Env:CARGO_PROFILE_RELEASE_LTO -ErrorAction SilentlyContinue
-Remove-Item Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS -ErrorAction SilentlyContinue
-$env:CARGO_TARGET_DIR = "$buildRoot/launcher-target"
-pnpm --dir launcher install --frozen-lockfile
-pnpm --dir launcher assets
-Push-Location launcher
-node node_modules/@tauri-apps/cli/tauri.js build --no-bundle -- --locked
-if ($LASTEXITCODE) { throw 'Launcher build failed' }
-Pop-Location
-cargo test --locked --manifest-path launcher/src-tauri/Cargo.toml -- --test-threads=1
-pnpm --dir launcher test
-pnpm --dir launcher typecheck
-pnpm --dir launcher lint
-python -m unittest discover -s tools/tests -v
-```
-
-The launcher is `launcher-target/release/argenlarp-launcher.exe`. Keep it beside
-the complete delivered `runtime` directory. Tauri's production frontend is
-embedded; no Vite server or source checkout is required at run time.
-
-## Stage a newly built runtime and pair a new launcher
-
-For a new distributable with the provenance-enforcing scripts, use the Git
-checkout workflow in `argenlarp-integration/README.md`. That workflow verifies
-the exact upstream Git commit and every derived source byte, generates a new
-runtime build record, stages the executable, dependencies and shaders, and
-embeds the resulting runtime/manifest hashes in a newly built launcher.
-The bundled snapshot supplies the source even if that repository is unavailable.
-
-Use `upstream/vodka/scripts/get-runtimes.ps1 -Destination <dependencies>
--Components D3D12,FSR,SDL3` for the publisher-pinned baseline dependencies.
-The scripts verify SHA-256 against the included upstream pin; do not substitute
-an old `larp.exe`, an official `vodka.exe`, or shader outputs from the parent tree.
-No game files, user saves or caches are build inputs.
-
-`tools/vodka-native.py package` writes `ArgenLARP-Source.zip` and
-`ArgenLARP-Release.zip`. Its gameplay record must identify the exact binaries.
-For a candidate without actual in-game verification, explicitly pass
-`--allow-unverified-gameplay` with status `BLOCKED` and a reason. This records
-the limitation and retains all runtime, launcher and source identity checks.
-`tools/verify-release.py` independently checks and extracts both archives.
+Start gameplay through `argenlarp-launcher.exe`. Use copied saves/settings and
+a separate compatible cache copy. A successful build does not establish
+gameplay, image equivalence or performance. The updater deliberately refuses
+automatic downloads until an explicitly trusted ArgenLARP Ed25519 public key is
+provisioned at build time; no signing private key belongs in source or packages.

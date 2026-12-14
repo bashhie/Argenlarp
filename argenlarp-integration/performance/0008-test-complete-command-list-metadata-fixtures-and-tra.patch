@@ -1,0 +1,75 @@
+From 837146183743d49c11198e021bd897eb9106a04d Mon Sep 17 00:00:00 2001
+From: linniers-dev <nico.agustin.cba@gmail.com>
+Date: Fri, 11 Dec 2026 18:54:16 -0300
+Subject: [PATCH] test: complete command list metadata fixtures and transfer
+ export coverage
+
+---
+ crates/larp-gpu/src/list/thin.rs            |  1 +
+ crates/larp-gpu/src/nativeperf/transfers.rs | 40 +++++++++++++++++++++
+ 2 files changed, 41 insertions(+)
+
+diff --git a/crates/larp-gpu/src/list/thin.rs b/crates/larp-gpu/src/list/thin.rs
+index dd67045..53fccf7 100644
+--- a/crates/larp-gpu/src/list/thin.rs
++++ b/crates/larp-gpu/src/list/thin.rs
+@@ -1797,6 +1797,7 @@ mod upload_tests {
+             worked: std::sync::atomic::AtomicBool::new(false),
+             syncs: std::sync::atomic::AtomicU32::new(0),
+             thin: thin::Front::default(),
++            performance_render: crate::nativeperf::RenderSize::new(),
+         });
+         list.thin.closed = true;
+         list
+diff --git a/crates/larp-gpu/src/nativeperf/transfers.rs b/crates/larp-gpu/src/nativeperf/transfers.rs
+index dcfeb75..7c2c84a 100644
+--- a/crates/larp-gpu/src/nativeperf/transfers.rs
++++ b/crates/larp-gpu/src/nativeperf/transfers.rs
+@@ -144,4 +144,44 @@ mod tests {
+         });
+         assert!(Batch::begin(1, Route::GraphicsScatter, copies).is_none());
+     }
++
++    #[test]
++    fn normal_capture_shutdown_flushes_the_transfer_stream() {
++        let directory = std::env::temp_dir().join(format!(
++            "nativeperf-transfer-{}-{}",
++            std::process::id(),
++            super::super::qpc()
++        ));
++        let files = super::super::Files::create(&directory).unwrap();
++        let (sender, receiver) = std::sync::mpsc::sync_channel(2);
++        let batch = Batch {
++            submission: 41,
++            route: Route::GraphicsScatter,
++            begin_qpc: 100,
++            end_qpc: 150,
++            input: Totals::input([(0, 64), (0, 64)]),
++            output: Totals([1, 64, 0, 0, 0, 0, 0, 0]),
++        };
++        assert!(
++            sender
++                .try_send(super::super::Event::Transfer(batch))
++                .is_ok()
++        );
++        assert!(sender.try_send(super::super::Event::Stop).is_ok());
++        super::super::write_capture(files, receiver, true).unwrap();
++        let csv = std::fs::read_to_string(directory.join("transfers.csv")).unwrap();
++        assert_eq!(csv.lines().count(), 2);
++        assert!(
++            csv.lines()
++                .nth(1)
++                .unwrap()
++                .starts_with("41,graphics_scatter,100,150,2,128,")
++        );
++        assert!(!directory.join("INCOMPLETE").exists());
++        assert!(directory.join("capture.json").exists());
++        for file in std::fs::read_dir(&directory).unwrap() {
++            std::fs::remove_file(file.unwrap().path()).unwrap();
++        }
++        std::fs::remove_dir(directory).unwrap();
++    }
+ }
+-- 
+2.42.0.windows.2
+

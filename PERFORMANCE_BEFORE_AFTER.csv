@@ -1,0 +1,11 @@
+track,configuration,metric,baseline,candidate,status,evidence
+A,VODKA-0.7.0-AMD-screenshot,native-render-fps,not-recoverable,not-measured,UNKNOWN,"Overlay reports 60 FPS but does not identify generation state or sustained average"
+A,VODKA-0.7.0-AMD-screenshot,1-percent-low-fps,46,not-measured,SCREENSHOT_ONLY,"Supplied screenshot; original capture file and hardware telemetry unavailable"
+A,VODKA-0.7.0-AMD-screenshot,0.1-percent-low-fps,40,not-measured,SCREENSHOT_ONLY,"Supplied screenshot; original capture file and hardware telemetry unavailable"
+B,VODKA-0.7.0-NVIDIA-RTX-5060-Ti,average-fps,not-measured,not-measured,NOT_TESTED,"No same-scene 120-second gameplay capture"
+B,VODKA-0.7.0-NVIDIA-RTX-5060-Ti,1-percent-low-fps,not-measured,not-measured,NOT_TESTED,"No same-scene PresentMon capture"
+B,VODKA-0.7.0-NVIDIA-RTX-5060-Ti,0.1-percent-low-fps,not-measured,not-measured,NOT_TESTED,"No same-scene PresentMon capture"
+C,ArgenLARP-VODKA-0.7.0-NVIDIA-RTX-5060-Ti,average-fps,not-measured,not-measured,NOT_TESTED,"No gameplay launch/capture; no performance gain claimed"
+C,ArgenLARP-VODKA-0.7.0-NVIDIA-RTX-5060-Ti,1-percent-low-fps,not-measured,not-measured,NOT_TESTED,"No gameplay launch/capture"
+C,ArgenLARP-VODKA-0.7.0-NVIDIA-RTX-5060-Ti,0.1-percent-low-fps,not-measured,not-measured,NOT_TESTED,"No gameplay launch/capture"
+Whiskey-v0.1.0-vs-VODKA-v0.5.4,RTX-4080-16GB-and-i9-12900K,median-fps,21.95,34.3,PUBLISHED_NOT_REPRODUCED,"Whiskey v0.1.0 README; different renderer/configuration; 120-second prologue claim"

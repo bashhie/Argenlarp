@@ -306,6 +306,12 @@ fn extract<'a>(
             "Archive links are not supported"
         );
     }
+    let expanded = members.iter().try_fold(0u64, |sum, member| -> Result<u64> {
+        let size = archive.by_name(member.source)?.size();
+        ensure!(size <= MAX_MEMBER, "{} exceeds file limit", member.name);
+        sum.checked_add(size).context("Expanded runtime size overflow")
+    })?;
+    crate::disk_space::preflight(root, expanded)?;
     members
         .iter()
         .map(|m| {
@@ -369,6 +375,7 @@ fn download(
         total.is_none_or(|n| n <= MAX_DOWNLOAD),
         "Download exceeds size limit"
     );
+    crate::disk_space::preflight(root, total.unwrap_or(MAX_DOWNLOAD))?;
     let mut file = crate::runtime_transaction::stage_file(root)?;
     let mut buffer = [0; 128 * 1024];
     let mut bytes = 0;

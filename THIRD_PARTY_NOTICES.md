@@ -11,9 +11,9 @@ The VODKA repository was cloned with Git at:
 
 - Repository: <https://github.com/skuza-oss/vodka>
 - Reference checkout: `upstream/vodka`
-- Recorded revision: `901ec6ca149c3440dbd732abfc98f64d00438ffe`
-- Tag: `v0.5.4`
-- Integration date: `2026-12-10`
+- Current runtime revision: `ad61e45734ef790fe2de3f16e425eb566e48fc2d`
+- Tag: `v0.7.0`
+- Continuation integration date: `2026-12-13`
 - An additional workstation reference clone is retained outside the product tree.
 
 The official checkout remains pristine. The product runtime,
@@ -26,6 +26,17 @@ VODKA source contributions remain attributed to their original contributors
 and retain the upstream GPL-3.0-or-later terms. Adapted or independently
 implemented ArgenLARP code is identified in its source comments and in
 [`docs/upstream-provenance.md`](docs/upstream-provenance.md).
+
+Whiskey v0.1.1 (nerofrizzy and inherited contributors) is reviewed through its
+released source archive, SHA-256
+`80a87ff5ef1868e1f154db9069e0e837df700b088ac5d5aa3314fd1fdd717dcf`.
+Its documentation tag does not identify an engine-source Git commit. Aexis
+reference: `3f886ef1a119fc8a43355193062f97bbbef96618`,
+<https://git.gtahub.st/Aexis/vodka-aexis>. Both declare GPL-3.0-or-later.
+Adaptations retain source notices in the separate renderer patch and are
+identified in `WHISKEY_IMPLEMENTATION_MATRIX.md`. Fog bounds originate in
+LarpCity PR #2998. No foreign launcher, trademark, signing key or release binary
+is imported. Existing dependency authors and their notices remain applicable.
 
 ## Bundled and optional dependencies
 
@@ -50,8 +61,9 @@ source and its MIT notice are retained in the historical parent source tree;
 NIS is not incorporated into this pinned runtime.
 DLSS, Streamline, XeSS, Visual C++ and WebView2 are obtained separately from their
 publishers. Corresponding ArgenLARP/launcher source and build scripts accompany
-the binary distribution as `ArgenLARP-Source.zip`, including the clean GPL VODKA
-reference source. Preserve both archives together when distributing this release.
+the binary distribution as `ArgenLARP-V3-Developer.zip`, including the exact
+derived GPL VODKA source and both hash-bound patches. Preserve both archives
+together when distributing this release candidate.
 
 No game executable, game archive, save, dump, proprietary SDK, or driver DLL
 is part of the source repository or release packaging workflow.

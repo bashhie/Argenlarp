@@ -12,7 +12,7 @@ await assert.rejects(access(home), 'Use a fresh isolated test home')
 const game = path.join(home, 'game manifest')
 const data = path.join(home, 'save data')
 const cache = path.join(home, 'cache')
-const container = path.join(data, '7952987A/saves/0009000000000001/service/slot~0123456789abcdef/v1')
+const container = path.join(data, '7952987A/saves/0009000000000001/service/slot~6a771618f6fe31d1/v1')
 for (const dir of [game, container, cache]) await mkdir(dir, { recursive: true })
 await writeFile(path.join(game, 'MicrosoftGame.config'), '<Game><TitleId>7952987A</TitleId></Game>')
 const strings = ['slot', 'Native save fixture', 'blob'].map((s) => {
@@ -75,7 +75,7 @@ try {
     confirmed: true,
   })
   assert.equal(await readFile(path.join(container, '0'), 'utf8'), 'native save original')
-  const previous = path.join(result.backup, 'original/0009000000000001/service/slot~0123456789abcdef/v1/0')
+  const previous = path.join(result.backup, 'original/0009000000000001/service/slot~6a771618f6fe31d1/v1/0')
   assert.equal(await readFile(previous, 'utf8'), 'modified save to back up')
   assert.equal(await readFile(path.join(cache, 'preserve-sentinel'), 'utf8'), 'cache untouched')
   checks.push('Confirmed transactional import retains original backup and cache sentinel')

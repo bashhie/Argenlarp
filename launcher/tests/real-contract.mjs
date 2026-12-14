@@ -30,7 +30,7 @@ const invoke = (command, args = {}) =>
 try {
   const boot = await invoke('bootstrap')
   const version = await invoke('runtime_version', { config: boot.config })
-  assert.match(version, /^ArgenLARP F10 · VODKA v0\.5\.4 /)
+  assert.match(version, /^ArgenLARP F10 · VODKA v0\.6\.0 /)
   await page.locator('nav [data-page="Diagnostics"]').click()
   await page.waitForFunction(() => document.querySelector('#app').getAttribute('aria-busy') === 'false')
   await page.locator('[data-action="inspect"]').click()
@@ -52,7 +52,7 @@ try {
   const logs = await readFile(path.join(home, 'logs/launcher.log'), 'utf8')
   assert.ok(logs.includes('stdout'))
   const evidence = {
-    status: 'VERIFIED',
+    status: 'TESTED',
     launcher: exe,
     sourceRuntime: source,
     copiedRuntime: core,

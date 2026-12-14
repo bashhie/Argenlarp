@@ -24,13 +24,13 @@ this runtime pair. No remote publication is authorized or performed.
 ## B. Runtime executable — TESTED
 
 Built by the unmodified `scripts/build-release.ps1` with
-`-TargetDir D:\ArgenLARP-builds\vodka-901ec6ca149c`, exit **0**.
+`-TargetDir <build-root>/vodka-901ec6ca149c`, exit **0**.
 Toolchain: `rustc 1.98.1 (48a229cea 2026-09-01)`, Windows MSVC x64;
 `target-cpu=x86-64-v3`, fat LTO, one codegen unit, no additional runtime features.
 The official script builds Cargo package `larp` from the upstream checkout;
 its binary target is explicitly `vodka`, not a renamed `larp.exe`.
 
-- Cargo output: `D:\ArgenLARP-builds\vodka-901ec6ca149c\x86_64-pc-windows-msvc\release\vodka.exe`.
+- Cargo output: `<build-root>/vodka-901ec6ca149c/x86_64-pc-windows-msvc/release/vodka.exe`.
 - Size: **26,724,864 bytes**.
 - SHA-256: `e47db5a2d965c4d0597d43c405716a6e9ca012072fc3dc9337942774bb982fed`.
 - Build ID: `901ec6ca149c-20261211135003`.

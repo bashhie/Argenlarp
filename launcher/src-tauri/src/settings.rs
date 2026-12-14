@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 #[allow(dead_code, unused_imports)]
 #[rustfmt::skip]
-#[path = "../../../upstream/vodka/crates/larp-game/src/settings.rs"]
+#[path = "../../../argenlarp-integration/runtime-extreme/settings.rs"]
 pub(crate) mod title;
 pub use title::{Page, SETTINGS};
 
@@ -21,7 +21,7 @@ pub const DEFAULT: &str = "default";
 // Include the original advanced option set. Its runtime schema explicitly marks
 // host effects as untested; the desktop must not hide or claim to verify them.
 fn supported(def: &&title::Setting) -> bool {
-    !UNAVAILABLE_SETTINGS.contains(&def.key)
+    !def.ini_only() && !UNAVAILABLE_SETTINGS.contains(&def.key)
 }
 const UNAVAILABLE_SETTINGS: &[&str] = &[
     "desired_fps",
@@ -78,6 +78,24 @@ fn entry(line: &str) -> Option<(&str, &str)> {
     let (key, value) = line.split_once('=')?;
     let key = key.trim();
     Some((key, value.split([';', '#']).next()?.trim()))
+}
+
+fn legacy_locale(value: &str) -> Option<&'static str> {
+    let lower = value.to_ascii_lowercase();
+    let alias = match lower.as_str() {
+        "default" | "auto" => "auto", "en" => "en-US", "es" => "es-ES", "fr" => "fr-FR",
+        "de" => "de-DE", "it" => "it-IT", "pt" => "pt-BR", "ru" => "ru-RU", "pl" => "pl-PL",
+        "ko" => "ko-KR", "zh" => "zh-CN", _ => value,
+    };
+    crate::config::GAME_LANGUAGES.iter().copied().find(|locale| locale.eq_ignore_ascii_case(alias))
+}
+
+/// Preserve old INI bytes while adapting its final language entry to the native
+/// locale service. Explicit launcher selections remain authoritative.
+pub fn legacy_game_language(text: &str) -> Option<&'static str> {
+    text.trim_start_matches('\u{feff}').lines().filter_map(entry)
+        .rfind(|(key, _)| *key == "language")
+        .and_then(|(_, value)| legacy_locale(value))
 }
 
 fn parse_value(def: &title::Setting, value: &str) -> Option<&'static str> {
@@ -202,11 +220,12 @@ pub fn load(path: &Path) -> Result<Values> {
         Ok(bytes) => {
             let launch: Values = serde_json::from_slice(&bytes)?;
             for (key, value) in launch {
-                ensure!(
-                    SETTINGS.iter().any(|s| s.key == key && s.at_launch()),
-                    "Unknown launcher-side VODKA option: {key}"
-                );
-                values.insert(key, value);
+                let def = SETTINGS.iter().find(|s| s.key == key && s.at_launch())
+                    .with_context(|| format!("Unknown launcher-side VODKA option: {key}"))?;
+                let canonical = parse_value(def, &value)
+                    .with_context(|| format!("Invalid launcher-side value for {key}: {value}"))?;
+                if canonical == DEFAULT { values.remove(&key); }
+                else { values.insert(key, canonical.into()); }
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -425,7 +444,9 @@ pub struct Snapshot {
 pub fn snapshot(path: &Path) -> Result<Snapshot> {
     let text = read_optional(path)?;
     let warnings = text.trim_start_matches('\u{feff}').lines().filter_map(entry).filter_map(|(key,value)| {
-        if value.eq_ignore_ascii_case(DEFAULT) || key == "pipeline_cache_dir" { return None; }
+        if value.eq_ignore_ascii_case(DEFAULT) || key == "pipeline_cache_dir"
+            || (key == "language" && legacy_locale(value).is_some())
+            || SETTINGS.iter().any(|def| def.key == key && def.ini_only()) { return None; }
         match SETTINGS.iter().find(|d| supported(d) && d.key == key) {
             Some(def) => parse_value(def, value).is_none().then(|| format!("{key}: unsupported stored value '{value}' is preserved and must be reviewed.")),
             None => Some(format!("{key}={value}: unsupported by the selected VODKA settings schema; preserved for recovery.")),
@@ -463,6 +484,47 @@ pub fn save_checked(path: &Path, changes: &Values, revision: &str) -> Result<Sna
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_resolution_sidecar_is_rejected_without_rewriting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.ini");
+        let sidecar = p.with_file_name("argenlarp-launch-settings.json");
+        let bad = br#"{"resolution":"0x0"}"#;
+        fs::write(&sidecar, bad).unwrap();
+        assert!(load(&p).is_err());
+        assert_eq!(fs::read(&sidecar).unwrap(), bad);
+        fs::write(&sidecar, br#"{"resolution":"720p"}"#).unwrap();
+        assert_eq!(load(&p).unwrap()["resolution"], "1280x720");
+    }
+    #[test]
+    fn retained_legacy_language_maps_to_native_locale_without_rewriting_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = crate::config::Config::default();
+        c.paths.data_dir = dir.path().to_owned();
+        let file = crate::compatibility::settings_path(&c).unwrap();
+        atomic_write(&file, b"[picture]\nlanguage=es ; retained\nframe_generation=off\n").unwrap();
+        assert!(snapshot(&file).unwrap().warnings.is_empty());
+        let p = crate::compatibility::plan(&c, dir.path(), crate::process::Kind::Play).unwrap();
+        p.ensure_supported().unwrap();
+        assert_eq!(p.environment["LARP_GAME_LANGUAGE"], "es-ES");
+        c.launch.game_language = "es-MX".into();
+        assert_eq!(crate::compatibility::plan(&c, dir.path(), crate::process::Kind::Play).unwrap().environment["LARP_GAME_LANGUAGE"], "es-MX");
+        assert!(fs::read_to_string(&file).unwrap().contains("language=es ; retained"));
+        assert_eq!(legacy_game_language("language=es\nlanguage=auto\n"), Some("auto"));
+        assert_eq!(legacy_game_language("language=es\nlanguage=invalid\n"), None);
+    }
+    #[test]
+    fn manual_warp_settings_survive_graphics_edits_and_do_not_block_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(dir.path());
+        let manual = "[layer]\nframe_warp = on ; manual opt-in\n[picture]\nframe_rate = 40\n";
+        fs::write(&file, manual).unwrap();
+        assert!(snapshot(&file).unwrap().warnings.is_empty());
+        assert!(definitions().iter().all(|d| !d.key.starts_with("frame_warp")));
+        save(&file, &Values::from([("frame_rate".into(), "60".into())])).unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("frame_warp = on ; manual opt-in"));
+        assert!(save(&file, &Values::from([("frame_warp".into(), "off".into())])).is_err());
+    }
     #[test]
     fn resolution_stays_outside_native_ini_and_stale_sidecar_writes_are_refused() {
         let dir = tempfile::tempdir().unwrap();

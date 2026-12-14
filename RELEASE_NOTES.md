@@ -1,85 +1,39 @@
-# ArgenLARP — Native UI Redesign & Runtime Integration
+# ArgenLARP V3 — 3.0.0-rc.1
 
-ArgenLARP brings together an integrated runtime and launcher with a redesigned native interface.
+Current changes, measurements, package identity and limitations are in
+`V3_RELEASE_NOTES.md`, `V3_PIPELINE_REPORT.md`, `V3_BUILD_VALIDATION.md` and
+`V3_KNOWN_LIMITATIONS.md`. The continuation record below describes preserved
+features; its earlier validation is historical.
 
-Product version: **2.0.0-rc.1**. Runtime CLI: `argenlarp 0.5.4+argenlarp.f10`.
-Runtime source: VODKA v0.5.4, commit
-`901ec6ca149c3440dbd732abfc98f64d00438ffe`, with the ArgenLARP integration patch.
+Start `argenlarp-launcher.exe`. It verifies the exact source-bound
+`runtime/argenlarp.exe` and dependencies before creating the child process.
+Engine base: VODKA 0.7.0 `ad61e45734ef790fe2de3f16e425eb566e48fc2d`.
+The final runtime/launcher hashes and source trees are in VERSION-MANIFEST.json.
 
-## Highlights
+IMPLEMENTED: launch-time resolution ordering repair; active-monitor resolution
+selection; explicit restart and successful-present confirmation; startup rollback;
+recovered native ArgenLARP F9 Runtime Monitor; native F10 autosave, host VSync/
+tearing controls, independent informational visibility, capability-aware backend
+selection and actual output/NGX-evaluation reporting. Existing named profiles,
+cache data and launcher-first startup are preserved.
 
-- Redesigned F9 diagnostics interface.
-- Improved F10 settings interface.
-- Modernized pipeline compilation status overlay.
-- Native animation and transition improvements.
-- Improved panel lifecycle and input-focus handling.
-- Improved telemetry consistency and resource management.
-- F10 capsule drawing now supports vertical bars.
-- Regression coverage for long lists across five window sizes.
-- Preserved existing settings behavior and Apply/Cancel semantics.
+Prior reviewed Whiskey/Aexis adaptations remain separately hashed and attributed.
+Incompatible static-binding/shader ABI changes remain deferred. No blanket fork
+import, automatic texture reduction or unmeasured new threading policy is added.
+NVIDIA DLSS/Streamline components install separately from their publisher under
+their terms; missing DLLs are an availability failure, not an enabled DLSS mode.
 
-## Validation
+See BUILD_VALIDATION.md for exact TESTED and VERIFIED IN GAME results.
+Gameplay/performance acceptance remains BLOCKED until that record supplies
+final-build evidence. There is no claimed native-FPS, 1%/0.1%-low, VRAM or visual
+parity gain from a successful build. Frame Generation is measured separately.
 
-Successful builds:
+Exclusive fullscreen, refresh/monitor switching and dynamic resolution remain
+UNSUPPORTED. Experimental title fields require visual validation. Windows AMD
+and Linux/Proton soak are outstanding; no stable tag is issued.
 
-- The final launcher release build passed with the Cargo lockfile enforced.
-  The retry fixes the PowerShell/pnpm argument forwarding error that caused
-  Tauri to reject `--locked` before compilation.
-- The existing successful integrated runtime release build was preserved and
-  reused. Its executable hash, build record, source files, integration marker
-  and dependency manifest were checked against the current integration patch.
-  No runtime patch regeneration or runtime release rebuild was needed.
-
-Automated checks passed on the delivered source:
-
-- Launcher: **73 native tests**, **14 frontend tests**, TypeScript checking and lint.
-- Integration/packaging: **13 Python tests**.
-- Native UI: **16 tests**, covering F9 sampler lifecycle, F10 open/close,
-  Apply/Cancel and failed-save transactions, input focus recovery, animation
-  interruption, cached compositor behavior, resize, minimize/restore, shutdown
-  and worker recreation. The five-size long-list regression passed at
-  **640×360, 1264×681, 1920×1080, 2560×1080 and 1024×768**.
-- Compilation telemetry: **3 tests**, including coherent concurrent producer
-  updates and dynamic/unknown batch totals.
-- Protected Windows PSO-scoping regression: **1 test** passed in the retained
-  parent ArgenLARP source tree. That test is not present in pinned VODKA and
-  does not certify equivalent scoping in the delivered runtime.
-- The production launcher discovered its adjacent runtime, verified every
-  manifest dependency, started the real `argenlarp.exe config` child, checked
-  its Windows image path and parent PID, observed exit code zero, shut down
-  and relaunched. Two launcher generations passed using isolated preferences
-  and relocated folders containing spaces.
-
-Native renderer inspection:
-
-- The exact retained painter rendered 91-row fixtures at the start, middle
-  and end of the list across all five sizes: **15 frames**. Inspection found
-  no overlapping rows or drawing outside the panel. These are native renderer
-  fixtures, not gameplay screenshots or a general proof for every setting.
-
-## Remaining limitations
-
-Gameplay validation: **BLOCKED**. This retry did not perform actual in-game
-movement, camera, audio, F9/F10 interaction, settings persistence or normal
-gameplay shutdown/relaunch on this executable pair. Native fixtures, config
-subprocesses and successful builds do not establish gameplay correctness.
-
-Only the listed test selections are reported as passing. The full workspace
-suite was not rerun. Earlier full-suite evidence recorded a Windows system
-root-signature serializer failure:
-`Unsupported bit-flag set (root signature flags d1e).` That separate GPU test
-remains unresolved by this retry; no test was disabled or suppressed.
-
-No comparative performance measurements were made and no FPS, frame-time,
-latency or memory performance improvement is claimed. Frame Generation should
-remain disabled for this candidate. Windows AMD and Linux/Proton gameplay soak
-testing remains outstanding; this package does not constitute a stable tag.
-
-The portable package requires Windows x64, an x86-64-v3 CPU, Direct3D 12,
-Microsoft Visual C++ x64 and Microsoft Edge WebView2 Runtime. Agility, SDL3,
-FidelityFX and matching shader assets are included with their notices.
-Optional DLSS/Streamline components are separate publisher downloads.
-
-`SOURCE-MANIFEST.json` identifies the common source snapshot, product version,
-runtime/launcher hashes and integration patch in both archives. Keep
-`ArgenLARP-Source.zip` with `ArgenLARP-Release.zip` when redistributing.
+Requirements: Windows x64, x86-64-v3 CPU, supported D3D12 GPU/driver, Microsoft
+VC++ x64 and Edge WebView2. Agility, matching shaders, SDL3 and FidelityFX have
+their notices. No game files, saves, caches or user profile data are included.
+The Release and Developer archives use the same Release executable pair;
+SHA256SUMS.txt and per-file manifests verify extracted content.

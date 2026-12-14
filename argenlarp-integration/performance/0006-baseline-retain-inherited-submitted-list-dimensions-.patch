@@ -1,0 +1,388 @@
+From 9359a0651f37414becf1dc41b6f43f4c51c87870 Mon Sep 17 00:00:00 2001
+From: linniers-dev <nico.agustin.cba@gmail.com>
+Date: Fri, 11 Dec 2026 18:42:32 -0300
+Subject: [PATCH] baseline: retain inherited submitted-list dimensions and
+ memory accounting
+
+---
+ crates/larp-gpu/src/dlss.rs       |   1 -
+ crates/larp-gpu/src/dlssfg.rs     |   3 +
+ crates/larp-gpu/src/list.rs       |  23 +++++++
+ crates/larp-gpu/src/nativeperf.rs | 104 +++++++++++++++++++++++++-----
+ crates/larp-gpu/src/queue.rs      |   6 +-
+ 5 files changed, 120 insertions(+), 17 deletions(-)
+
+diff --git a/crates/larp-gpu/src/dlss.rs b/crates/larp-gpu/src/dlss.rs
+index 9d92e82..709e3ed 100644
+--- a/crates/larp-gpu/src/dlss.rs
++++ b/crates/larp-gpu/src/dlss.rs
+@@ -1489,7 +1489,6 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+     }
+     let scale: [f32; 2] = [read(desc, 0x170), read(desc, 0x174)];
+     let render: [u32; 2] = [read(desc, 0x178), read(desc, 0x17C)];
+-    crate::nativeperf::render_size(render);
+     let upscale: [u32; 2] = [read(desc, 0x180), read(desc, 0x184)];
+     let frame_ms: f32 = read(desc, 0x190);
+     let pre_exposure: f32 = read(desc, 0x194);
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+index b8ad657..36feac6 100644
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -629,6 +629,9 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
+ /// `title_list`: the frame's depth and motion vectors are copied where the
+ /// dispatch stands, and its camera is read.
+ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
++    // Each successful upscaler calls here after external recording has drained
++    // a thin list. A future replayed Reset cannot erase this observation.
++    crate::nativeperf::render_size(title_list, d.render);
+     if generated_each() == 0 && !crate::xefg::presents() {
+         return;
+     }
+diff --git a/crates/larp-gpu/src/list.rs b/crates/larp-gpu/src/list.rs
+index 046ca4d..4ce1bd7 100644
+--- a/crates/larp-gpu/src/list.rs
++++ b/crates/larp-gpu/src/list.rs
+@@ -134,6 +134,8 @@ struct List {
+     /// With `LARP_DEFER_LISTS=1`/`auto`, of a title's list: its calls written
+     /// down ([`thin`]); it has no host list then.
+     thin: thin::Front,
++    /// Capture-only dimensions of this recording; no resources are retained.
++    performance_render: crate::nativeperf::RenderSize,
+ }
+ 
+ /// One part of a title list cut at its waits: the waits the queue stands
+@@ -898,6 +900,7 @@ fn boxed(kind: u32, pipeline: This, made: Made) -> Box<List> {
+         worked: std::sync::atomic::AtomicBool::new(false),
+         syncs: std::sync::atomic::AtomicU32::new(0),
+         thin: thin::Front::default(),
++        performance_render: crate::nativeperf::RenderSize::new(),
+     })
+ }
+ 
+@@ -937,6 +940,11 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
+     if allocator.is_null() {
+         return E_INVALIDARG;
+     }
++    if crate::nativeperf::active() {
++        // SAFETY: a live list, exclusively reset by the caller. Thin recordings
++        // replay this reset against their own translated back list as well.
++        unsafe { (*this.cast::<List>()).performance_render.reset() };
++    }
+     larp_tracy::title_thread_name("title: records lists");
+     let _zone = larp_tracy::zone!("list: reset");
+     // Every submission of the list has run (submissions are waited for).
+@@ -2967,5 +2975,20 @@ pub(crate) fn submitted_as(this: This) -> This {
+     if thin::on() { thin::submitted_as(this) } else { this }
+ }
+ 
++pub(crate) fn note_render_size(this: This, size: [u32; 2]) {
++    if this.is_null() { return; }
++    let this = submitted_as(this);
++    // SAFETY: the upscaler names a live title list; `submitted_as` selects its
++    // live recording's translated list. Only our atomic metadata is accessed.
++    unsafe { (*this.cast::<List>()).performance_render.observe(size) };
++}
++
++pub(crate) fn submitted_render_size(this: This) -> (u64, bool) {
++    if this.is_null() { return (0, false); }
++    // SAFETY: the submission owns a live, fully translated list. Snapshot,
++    // rather than erase: a closed recording may be submitted more than once.
++    unsafe { (*this.cast::<List>()).performance_render.snapshot() }
++}
++
+ #[cfg(test)]
+ mod wait_tests;
+diff --git a/crates/larp-gpu/src/nativeperf.rs b/crates/larp-gpu/src/nativeperf.rs
+index 90ab2df..1f52f20 100644
+--- a/crates/larp-gpu/src/nativeperf.rs
++++ b/crates/larp-gpu/src/nativeperf.rs
+@@ -37,20 +37,20 @@ static SUBMIT_LOCK_US: AtomicU64 = AtomicU64::new(0);
+ static OUTPUT_SIZE: AtomicU64 = AtomicU64::new(0);
+ static RENDER_SIZE: RenderSize = RenderSize::new();
+ 
+-struct RenderSize {
++pub(crate) struct RenderSize {
+     size: AtomicU64,
+     ambiguous: AtomicBool,
+ }
+ 
+ impl RenderSize {
+-    const fn new() -> Self {
++    pub(crate) const fn new() -> Self {
+         Self {
+             size: AtomicU64::new(0),
+             ambiguous: AtomicBool::new(false),
+         }
+     }
+ 
+-    fn observe(&self, [width, height]: [u32; 2]) {
++    pub(crate) fn observe(&self, [width, height]: [u32; 2]) {
+         if width == 0 || height == 0 {
+             return;
+         }
+@@ -67,6 +67,22 @@ impl RenderSize {
+             self.ambiguous.swap(false, Relaxed),
+         )
+     }
++
++    pub(crate) fn snapshot(&self) -> (u64, bool) {
++        (self.size.load(Relaxed), self.ambiguous.load(Relaxed))
++    }
++
++    pub(crate) fn reset(&self) {
++        self.size.store(0, Relaxed);
++        self.ambiguous.store(false, Relaxed);
++    }
++
++    fn merge(&self, (size, ambiguous): (u64, bool)) {
++        self.observe([(size >> 32) as u32, size as u32]);
++        if ambiguous {
++            self.ambiguous.store(true, Relaxed);
++        }
++    }
+ }
+ 
+ struct Capture {
+@@ -95,6 +111,7 @@ struct Frame {
+     output: u64,
+     render: u64,
+     render_ambiguous: bool,
++    title_token: u64,
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -202,7 +219,7 @@ pub(crate) fn present_begin() -> u64 {
+ }
+ 
+ /// One title PresentX call, regardless of how many times an FG provider presents.
+-pub(crate) fn present_end(source_id: u64, begin_qpc: u64, rendered: bool) {
++pub(crate) fn present_end(source_id: u64, begin_qpc: u64, rendered: bool, title_token: u64) {
+     if !active() {
+         return;
+     }
+@@ -231,6 +248,7 @@ pub(crate) fn present_end(source_id: u64, begin_qpc: u64, rendered: bool) {
+         output: OUTPUT_SIZE.load(Relaxed),
+         render,
+         render_ambiguous,
++        title_token,
+     }));
+ }
+ 
+@@ -275,12 +293,22 @@ pub(crate) fn output_size(width: u32, height: u32) {
+     }
+ }
+ 
+-/// Actual dimensions from the upscaler dispatch, not its settings query. Reset
+-/// at each source present: a menu or skipped dispatch cannot inherit a previous
+-/// world's size. Multiple different sizes are reported as ambiguous.
+-pub(crate) fn render_size([width, height]: [u32; 2]) {
++/// Attach the dispatch dimensions to its recording. Recording a future frame
++/// must not change the dimensions attributed to the frame presented first.
++pub(crate) fn render_size(list: crate::object::This, size: [u32; 2]) {
+     if active() {
+-        RENDER_SIZE.observe([width, height]);
++        crate::list::note_render_size(list, size);
++    }
++}
++
++/// Observe the same translated lists the submission thread sends. Held parts
++/// run before the next present, just as for FG inputs. No resources, GPU
++/// commands or queues are changed by this observation.
++pub(crate) fn render_submitted(lists: &[crate::object::This]) {
++    if active() {
++        for &list in lists {
++            RENDER_SIZE.merge(crate::list::submitted_render_size(list));
++        }
+     }
+ }
+ 
+@@ -316,6 +344,7 @@ struct Files {
+     clocks: BufWriter<File>,
+     cpu_stages: BufWriter<File>,
+     gpu_stages: BufWriter<File>,
++    memory_pools: BufWriter<File>,
+ }
+ 
+ impl Files {
+@@ -334,10 +363,11 @@ impl Files {
+             clocks: make("clocks.csv")?,
+             cpu_stages: make("cpu-stages.csv")?,
+             gpu_stages: make("gpu-stages.csv")?,
++            memory_pools: make("memory-pools.csv")?,
+         };
+         writeln!(
+             files.frames,
+-            "source_id,origin_token,begin_qpc,end_qpc,rendered,prepare_us_total,graphics_lists_total,compute_lists_total,graphics_executes_total,compute_executes_total,draws_total,dispatches_total,descriptor_requests_total,descriptor_slots_total,descriptor_refusals_total,pso_made_total,pso_loaded_total,pso_active,pso_pending,generated_each,xess_presenting,submit_wall_us_total,submit_lock_us_total,output_width,output_height,render_width,render_height,render_ambiguous"
++            "source_id,origin_token,begin_qpc,end_qpc,rendered,prepare_us_total,graphics_lists_total,compute_lists_total,graphics_executes_total,compute_executes_total,draws_total,dispatches_total,descriptor_requests_total,descriptor_slots_total,descriptor_refusals_total,pso_made_total,pso_loaded_total,pso_active,pso_pending,generated_each,xess_presenting,submit_wall_us_total,submit_lock_us_total,output_width,output_height,render_width,render_height,render_ambiguous,title_token"
+         )?;
+         writeln!(
+             files.gpu,
+@@ -352,6 +382,7 @@ impl Files {
+         write!(files.gpu_stages, "queue,submission,start_gpu,end_gpu,invalid_intervals")?;
+         for stage in stages::GPU_NAMES { write!(files.gpu_stages, ",{stage}_ticks")?; }
+         writeln!(files.gpu_stages)?;
++        writeln!(files.memory_pools, "qpc,pool,card_allocation_bytes,pc_allocation_bytes,card_heap_free_bytes,pc_heap_free_bytes,streamed_heap_free_bytes")?;
+         Ok(files)
+     }
+ 
+@@ -361,7 +392,8 @@ impl Files {
+         self.memory.flush()?;
+         self.clocks.flush()?;
+         self.cpu_stages.flush()?;
+-        self.gpu_stages.flush()
++        self.gpu_stages.flush()?;
++        self.memory_pools.flush()
+     }
+ }
+ 
+@@ -392,11 +424,12 @@ fn memory(files: &mut Files) -> io::Result<()> {
+     // Only called after receiving a frame: the host already exists. Do not
+     // initialize the device early just to sample its memory.
+     let video = crate::host::host().and_then(|h| h.video_memory());
++    let sampled_at = qpc();
+     let v = |i: usize| video.map(|m| m[i].to_string()).unwrap_or_default();
+     writeln!(
+         files.memory,
+         "{},{},{},{},{},{},{},{},{},{},{}",
+-        qpc(),
++        sampled_at,
+         value(process_ok, process.WorkingSetSize as u64),
+         value(process_ok, process.PrivateUsage as u64),
+         value(system_ok, system.ullTotalPhys),
+@@ -418,6 +451,14 @@ fn memory(files: &mut Files) -> io::Result<()> {
+         }
+     }
+     if gpu() { stages::write_cpu(&mut files.cpu_stages)?; }
++    if gpu() {
++        let account = crate::hostmem::now();
++        for pool in crate::hostmem::POOLS {
++            let [card, pc] = account.pools[pool as usize];
++            writeln!(files.memory_pools, "{sampled_at},\"{}\",{card},{pc},{},{},{}",
++                pool.name(), account.free[0], account.free[1], account.streamed_free)?;
++        }
++    }
+     Ok(())
+ }
+ 
+@@ -433,7 +474,7 @@ fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::
+                 has_frame = true;
+                 writeln!(
+                     files.frames,
+-                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
++                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                     f.source_id,
+                     f.token,
+                     f.begin_qpc,
+@@ -461,7 +502,8 @@ fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::
+                     f.output & 0xffff_ffff,
+                     f.render >> 32,
+                     f.render & 0xffff_ffff,
+-                    u8::from(f.render_ambiguous)
++                    u8::from(f.render_ambiguous),
++                    f.title_token
+                 )?;
+             }
+             Ok(Event::Gpu(s)) => {
+@@ -498,7 +540,7 @@ fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::
+     let dropped = LOST.load(Relaxed);
+     let process_id = std::process::id();
+     let metadata = format!(
+-        "{{\n  \"schema\": \"argenlarp-native-perf@1\",\n  \"process_id\": {process_id},\n  \"qpc_frequency\": {frequency},\n  \"gpu_timestamps\": {gpu},\n  \"stage_attribution\": {gpu},\n  \"dropped_records\": {dropped},\n  \"normal_shutdown\": true,\n  \"render_size_source\": \"upscaler_dispatch_per_present\",\n  \"cpu_prepare_is_cumulative_work\": true\n}}\n"
++        "{{\n  \"schema\": \"argenlarp-native-perf@1\",\n  \"process_id\": {process_id},\n  \"qpc_frequency\": {frequency},\n  \"gpu_timestamps\": {gpu},\n  \"stage_attribution\": {gpu},\n  \"dropped_records\": {dropped},\n  \"normal_shutdown\": true,\n  \"render_size_source\": \"upscaler_dispatch_by_submitted_list\",\n  \"present_token_source\": \"title_plane\",\n  \"cpu_prepare_is_cumulative_work\": true\n}}\n"
+     );
+     fs::write(files.directory.join("capture.json"), metadata)?;
+     fs::remove_file(files.directory.join("INCOMPLETE"))?;
+@@ -509,6 +551,37 @@ fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn record_ahead_dimensions_follow_submission_order_not_recording_time() {
++        let first = RenderSize::new();
++        let future = RenderSize::new();
++        let presented = RenderSize::new();
++        first.observe([1120, 624]);
++        future.observe([1280, 720]);
++        presented.merge(first.snapshot());
++        assert_eq!(presented.take(), ((1120u64 << 32) | 624, false));
++        presented.merge(future.snapshot());
++        assert_eq!(presented.take(), ((1280u64 << 32) | 720, false));
++        assert_eq!(presented.take(), (0, false));
++    }
++
++    #[test]
++    fn reused_recordings_keep_dimensions_and_reset_discards_them() {
++        let recording = RenderSize::new();
++        let presented = RenderSize::new();
++        recording.observe([1120, 624]);
++        for _ in 0..2 {
++            presented.merge(recording.snapshot());
++            assert_eq!(presented.take(), ((1120u64 << 32) | 624, false));
++        }
++        recording.observe([1280, 720]);
++        presented.merge(recording.snapshot());
++        assert!(presented.take().1, "conflicting dispatches remain ambiguous");
++        recording.reset();
++        presented.merge(recording.snapshot());
++        assert_eq!(presented.take(), (0, false), "a menu cannot inherit old dimensions");
++    }
++
+     #[test]
+     fn dispatch_observations_expire_each_frame_and_conflicting_sizes_remain_ambiguous() {
+         let observed = RenderSize::new();
+@@ -614,6 +687,7 @@ mod tests {
+             "clocks.csv",
+             "cpu-stages.csv",
+             "gpu-stages.csv",
++            "memory-pools.csv",
+             "capture.json",
+         ] {
+             fs::remove_file(root.join(name)).unwrap();
+diff --git a/crates/larp-gpu/src/queue.rs b/crates/larp-gpu/src/queue.rs
+index 628c616..d6c8197 100644
+--- a/crates/larp-gpu/src/queue.rs
++++ b/crates/larp-gpu/src/queue.rs
+@@ -285,6 +285,7 @@ fn submit_cut(this: This, lists: &[This]) {
+     // generation goes by, whether its list runs now or is held at a wait:
+     // the present runs what the queues still hold before it shows anything.
+     crate::dlssfg::submitted(lists);
++    crate::nativeperf::render_submitted(lists);
+     if first < lists.len() {
+         let parts = crate::list::detach_parts(&lists[first..]);
+         static SEEN: AtomicU64 = AtomicU64::new(0);
+@@ -760,6 +761,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
+             .flat_map(|&l| crate::list::host_lists_of(l))
+             .collect();
+         host.execute(&host_lists);
++        crate::nativeperf::render_submitted(lists);
+         crate::list::tables_done(lists);
+         // What the lists wrote at the bottom of the pipe may be a fence
+         // another queue waits for.
+@@ -1010,6 +1012,7 @@ extern "system" fn present(
+     larp_tracy::title_thread_name("title: presents");
+     let performance_begin = crate::nativeperf::present_begin();
+     let mut performance_rendered = false;
++    let mut performance_token = 0;
+     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
+     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+     #[cfg(feature = "diagnostics")]
+@@ -1090,6 +1093,7 @@ extern "system" fn present(
+             && let Some((texture, _)) = crate::resource::host_side(resource)
+             && let Some(host) = crate::host::host()
+         {
++            performance_token = plane.token;
+             #[cfg(feature = "diagnostics")]
+             if crate::capture::listed(frame) {
+                 tracing::debug!(frame, resource = ?resource, layouts = ?texture.layouts(), "present: a captured frame's picture");
+@@ -1123,7 +1127,7 @@ extern "system" fn present(
+         hook();
+     }
+     // The profiler's frame: from present to present.
+-    crate::nativeperf::present_end(frame, performance_begin, performance_rendered);
++    crate::nativeperf::present_end(frame, performance_begin, performance_rendered, performance_token);
+     larp_tracy::frame_mark();
+     S_OK
+ }
+-- 
+2.42.0.windows.2
+

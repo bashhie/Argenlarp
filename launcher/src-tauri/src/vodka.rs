@@ -1,4 +1,4 @@
-//! Identity adapter for VODKA v0.5.4 + original ArgenLARP F10, built as argenlarp.exe.
+//! Identity adapter for the reviewed VODKA v0.7.0-derived ArgenLARP runtime.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -6,11 +6,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub const VERSION: &str = "0.5.4";
-pub const COMMIT: &str = "901ec6ca149c3440dbd732abfc98f64d00438ffe";
-pub const TAG: &str = "v0.5.4";
+pub const VERSION: &str = "0.7.0";
+pub const COMMIT: &str = "ad61e45734ef790fe2de3f16e425eb566e48fc2d";
+pub const TAG: &str = "v0.7.0";
 pub const EXECUTABLE: &str = "argenlarp.exe";
-pub const CLI_VERSION: &str = "argenlarp 0.5.4+argenlarp.f10";
+pub const CLI_VERSION: &str = "argenlarp 3.0.0-rc.1+vodka.0.7.0";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -45,6 +45,8 @@ pub struct Manifest {
     pub runtime_version: String,
     pub runtime_commit: String,
     pub runtime_tag: String,
+    pub source_commit: String,
+    pub source_tree: String,
     pub runtime_executable: String,
     pub runtime_sha256: String,
     pub cli_version: String,
@@ -99,6 +101,13 @@ fn trusted_hash(hash: &str) -> bool {
         .is_some_and(|pin| pin.len() == 64 && hash.eq_ignore_ascii_case(pin))
 }
 
+fn trusted_source(commit: &str, tree: &str) -> bool {
+    let valid = |value: &str| value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit());
+    valid(commit) && valid(tree)
+        && option_env!("ARGENLARP_RUNTIME_SOURCE_COMMIT").is_some_and(|pin| pin == commit)
+        && option_env!("ARGENLARP_RUNTIME_SOURCE_TREE").is_some_and(|pin| pin == tree)
+}
+
 pub fn verify(exe: &Path, dependencies: bool) -> Result<Identity> {
     let exe = resolve(exe)?;
     let root = exe.parent().context("Runtime has no parent")?;
@@ -142,6 +151,8 @@ pub fn verify(exe: &Path, dependencies: bool) -> Result<Identity> {
         trusted_hash(&manifest.runtime_sha256),
         "Runtime SHA-256 is not an approved ArgenLARP F10 source build for this launcher"
     );
+    ensure!(trusted_source(&manifest.source_commit, &manifest.source_tree),
+        "Runtime source revision differs from this launcher's approved candidate");
     ensure!(
         crate::runtime_install::hash(fs::File::open(&exe)?)?
             .eq_ignore_ascii_case(&manifest.runtime_sha256),
@@ -164,11 +175,10 @@ pub fn verify(exe: &Path, dependencies: bool) -> Result<Identity> {
         );
     }
     let marker = format!("VODKA-BUILD-ID:{};", manifest.build_id);
+    let executable_bytes = fs::read(&exe)?;
     ensure!(
-        manifest
-            .build_id
-            .starts_with(&format!("{}-", &COMMIT[..12]))
-            && fs::read(&exe)?
+        valid_build_id(&manifest.build_id, &manifest.source_commit)
+            && executable_bytes
                 .windows(marker.len())
                 .any(|w| w == marker.as_bytes()),
         "VODKA commit build marker does not match the manifest"
@@ -233,6 +243,14 @@ pub fn verify(exe: &Path, dependencies: bool) -> Result<Identity> {
     })
 }
 
+fn valid_build_id(id: &str, source: &str) -> bool {
+    source.len() == 40 && source.bytes().all(|b| b.is_ascii_hexdigit())
+        && id.len() <= 128
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+        && (id.starts_with(&format!("{}-", &COMMIT[..12]))
+            || id == format!("argenlarp-{}", &source[..12]))
+}
+
 /// Human-readable upstream observations prove only the named milestone.
 pub fn milestone(text: &str) -> Option<(&'static str, &'static str)> {
     if text.contains("vodka build") && text.contains("VODKA-BUILD-ID:") {
@@ -279,6 +297,17 @@ pub fn validate_graphics(values: &crate::settings::Values) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_identity_requires_both_exact_build_inputs() {
+        assert!(!trusted_source("", ""));
+        assert!(!trusted_source(&"0".repeat(40), &"0".repeat(40)));
+        assert!(!trusted_source("7835edb", &"0".repeat(40)));
+        assert!(!trusted_source(&"x".repeat(40), &"0".repeat(40)));
+        assert!(valid_build_id("ad61e45734ef-baseline-20261213", COMMIT));
+        assert!(!valid_build_id("dev", COMMIT));
+        assert!(!valid_build_id("ad61e45734ef-unsafe;marker", COMMIT));
+        assert!(!valid_build_id("ad61e45734ef-build", ""));
+    }
     #[test]
     fn renamed_foreign_binary_and_unknown_hash_are_rejected() {
         let dir = tempfile::tempdir().unwrap();

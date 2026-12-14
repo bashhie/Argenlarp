@@ -1,4 +1,4 @@
-//! ArgenLARP launcher boundary for the VODKA v0.5.4-derived F10 runtime.
+//! ArgenLARP launcher boundary for the VODKA v0.7.0-derived F10 runtime.
 use crate::{config::Config, process::Kind, settings};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -13,7 +13,7 @@ use std::{
 // fallback to zero. This module has no dependency on the renderer or the menu.
 #[allow(dead_code)]
 #[rustfmt::skip]
-#[path = "../../../upstream/vodka/crates/larp-hle/src/runtime.rs"]
+#[path = "../../../argenlarp-integration/runtime-extreme/runtime.rs"]
 mod runtime;
 
 pub fn settings_path(config: &Config) -> Result<PathBuf> {
@@ -138,21 +138,20 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
             plan.arguments = vec![
                 "prepare-shaders".into(),
                 p.game_dir.as_os_str().into(),
-                "--pipelines".into(),
-                "--jobs".into(),
-                "4".into(),
+                "--prepare-mode".into(),
+                o.preparation_mode.as_str().into(),
             ];
         }
         Kind::Inspect => plan.arguments.push("config".into()),
         Kind::Play => {
             if o.collect_telemetry {
-                plan.note("collectTelemetry", "BLOCKED", "The selected VODKA release has no ArgenLARP CSV telemetry protocol. Use VODKA F9 and captured runtime logs.", true);
+                plan.note("collectTelemetry", "IMPLEMENTED", "Source-frame intervals are written by a bounded background recorder. Native FPS remains separate from observed presents. GPU timestamp profiling is unavailable in this build.", false);
             }
-            if o.recording_mode == "deferred" {
-                plan.note("recordingMode", "BLOCKED", "The ArgenLARP deferred-lists extension is unavailable in this VODKA-derived build. Choose the runtime default (Immediate).", true);
+            if o.recording_mode != "default" {
+                plan.env("LARP_DEFER_LISTS", if o.recording_mode == "deferred" { "1" } else { "0" });
             }
             if o.fg_backend != "default" {
-                plan.note("fgBackend", "BLOCKED", "VODKA v0.5.4 selects its own frame-generation backend. Clear the legacy ArgenLARP NGX/Streamline override.", true);
+                plan.note("fgBackend", "BLOCKED", "VODKA v0.7.0 selects its own frame-generation backend. Clear the legacy ArgenLARP NGX/Streamline override.", true);
             }
             apply_profile(&o.profile, &mut plan);
             plan.arguments = vec![
@@ -208,6 +207,7 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
             }
             for (key, value) in [
                 ("LARP_SKIP_INTRO", o.skip_intro),
+                ("LARP_HIDE_PIPELINE_BANNER", o.hide_pipeline_banner),
                 ("LARP_D3D12_DRED", o.dred),
                 ("LARP_NO_MODS", o.no_mods),
             ] {
@@ -215,6 +215,12 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
                     plan.env(key, "1");
                 }
             }
+            if o.game_language != "auto" { plan.env("LARP_GAME_LANGUAGE", &o.game_language); }
+            else if let Some(locale) = settings::legacy_game_language(&settings::read_optional(&plan.settings_path)?) {
+                if locale != "auto" { plan.env("LARP_GAME_LANGUAGE", locale); }
+                plan.note("gameLanguage", "IMPLEMENTED", "The retained language entry supplies the game language. An explicit Game Language selection overrides it.", false);
+            }
+            if let Some(mb) = o.kept_mips_mb { plan.env("LARP_KEPT_MIPS_MB", mb.to_string()); }
             // Older VODKA-only INI entries must also be explicit: preserving
             // their text without reporting ignored effects would be misleading.
             let stored = settings::inherited_values(&plan.settings_path)?;
@@ -228,6 +234,7 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
                 .get("resolution")
                 .is_some_and(|v| v != "default")
             {
+                plan.env("ARGENLARP_LEGACY_RESOLUTION", "1");
                 plan.note("resolution", "PARTIALLY IMPLEMENTED", "A legacy launch-resolution override takes precedence over the INI. Reset Resolution (legacy launch override) to Runtime default to use Quick settings.", false);
             }
             let values = settings::load(&plan.settings_path)?;
@@ -247,13 +254,12 @@ pub fn plan(config: &Config, root: &Path, kind: Kind) -> Result<Plan> {
                     );
                 }
             }
-            if values.get("frame_generator").is_some_and(|v| v == "xess") {
-                if let Some(multiplier) = values
+            if values.get("frame_generator").is_some_and(|v| v == "xess")
+                && let Some(multiplier) = values
                     .get("frame_generation")
                     .and_then(|v| v.strip_suffix('x'))
-                {
-                    plan.env("LARP_XESS_FG", multiplier);
-                }
+            {
+                plan.env("LARP_XESS_FG", multiplier);
             }
             crate::vodka::validate_graphics(&values)?;
             if values.get("upscaler").is_some_and(|v| v == "off")
@@ -473,6 +479,9 @@ mod tests {
         c.launch.fg_backend = "ngx".into();
         c.launch.dlss_preset = "J".into();
         c.launch.skip_intro = true;
+        c.launch.hide_pipeline_banner = true;
+        c.launch.game_language = "es-MX".into();
+        c.launch.kept_mips_mb = Some(0);
         c.launch.dred = true;
         c.launch.no_mods = true;
         c.launch.stream_budget = Some(2000);
@@ -485,6 +494,9 @@ mod tests {
             ("LARP_PERF_OVERLAY", "0"),
             ("LARP_DLSS_PRESET", "J"),
             ("LARP_SKIP_INTRO", "1"),
+            ("LARP_HIDE_PIPELINE_BANNER", "1"),
+            ("LARP_GAME_LANGUAGE", "es-MX"),
+            ("LARP_KEPT_MIPS_MB", "0"),
             ("LARP_D3D12_DRED", "1"),
             ("LARP_NO_MODS", "1"),
         ] {
@@ -561,6 +573,21 @@ mod tests {
         assert_eq!(p.environment["LARP_SUBRENDER_WORKERS"], "6");
         assert_eq!(p.environment["LARP_DSTORAGE_CACHE_GB"], "0");
         assert!(!p.environment.contains_key("LARP_MFG_UNLOCKER"));
+    }
+
+    #[test]
+    fn legacy_resolution_is_explicitly_reported_to_the_f10_runtime() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut c = Config {
+            compatibility: BTreeMap::from([("resolution".into(), "1920x1080".into())]),
+            ..Default::default()
+        };
+        c.paths.game_dir = temp.path().join("game");
+        c.paths.data_dir = temp.path().join("data");
+        fs::create_dir_all(&c.paths.game_dir).unwrap();
+        let p = plan(&c, Path::new("."), Kind::Play).unwrap();
+        assert_eq!(p.environment["ARGENLARP_LEGACY_RESOLUTION"], "1");
+        assert!(p.notices.iter().any(|n| n.key == "resolution"));
     }
     #[test]
     fn vodka_only_ini_values_are_reported_without_changing_the_file() {

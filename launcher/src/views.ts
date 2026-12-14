@@ -1,5 +1,6 @@
 import logo from '../../docs/argenlarp-logo.png'
 import { launchSelects, launchToggles, pathFields } from './controls'
+import { LAUNCHER_LANGUAGES } from './i18n'
 import { quickSettings } from './quick-settings'
 import { runtimePage } from './runtime-page'
 import { bytes, escapeHtml as e } from './state'
@@ -22,6 +23,7 @@ const paths = {
   'PC Setup': '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="m8 11 3 3 5-6M8 21h8"/>',
   Profiles: '<path d="M5 3h11l3 3v15H5zM8 3v6h8M8 21v-7h8v7"/>',
   'Save Games': '<path d="M4 4h16v16H4zM7 4v6h10V4M7 20v-6h10v6"/>',
+  Mods: '<path d="M5 3h14v18H5zM8 8h8M8 12h8M8 16h5"/>',
   Runtimes: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
   Diagnostics: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   Settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>',
@@ -82,6 +84,8 @@ export function renderPage(s: AppState): string {
       return profilesPage(s)
     case 'Save Games':
       return savesPage(s)
+    case 'Mods':
+      return `${heading('Installed components.', 'Inspect native plugins and VISE scripts without loading them.')}<section class="card"><p>Native mods are ${s.config.launch.noMods ? 'disabled' : 'enabled'} for the next launch. Change “Disable mods” in Launch options to control the native loader.</p><button data-action="inspect-mods">Inspect installed mods</button><div id="mods-inventory" aria-live="polite"></div><p class="muted">Compatibility is unverified until the plugin author and runtime ABI agree. No executable downloads or automatic file removal.</p></section>`
     case 'Keybinds':
       return keybindsPage(s)
     case 'Updates':
@@ -129,7 +133,7 @@ function play(s: AppState): string {
     .map((f) => pathField(s, f))
     .join(
       '',
-    )}${s.installation?.missingFiles.length ? `<small class="bad">Missing archives: ${e(s.installation.missingFiles.join(', '))}</small>` : ''}</section><section class="card"><div class="section-heading"><div><h2>Launch options</h2><p>Pristine VODKA v0.5.4; unsupported legacy controls are reported before launch.</p></div></div>${launchSelects
+    )}${s.installation?.missingFiles.length ? `<small class="bad">Missing archives: ${e(s.installation.missingFiles.join(', '))}</small>` : ''}</section><section class="card"><div class="section-heading"><div><h2>Launch options</h2><p>VODKA v0.7.0; unsupported legacy controls are reported before launch.</p></div></div>${launchSelects
     .slice(0, 2)
     .map((f) => launchField(s, f))
     .join('')}${launchToggles
@@ -238,11 +242,22 @@ function settings(s: AppState): string {
     .map((f) => toggleField(s, f))
     .join(
       '',
-    )}${(['streamBudget', 'cardBudget'] as const).map((k) => `<div class="field"><div><label for="launch-${k}">${k === 'streamBudget' ? 'Streamed memory budget' : 'Card memory budget'}</label><small>MiB · 1–1048576, or blank for runtime default. Caps memory; does not add capacity.</small></div><input type="number" id="launch-${k}" data-launch="${k}" min="1" max="1048576" step="1" value="${s.config.launch[k] ?? ''}"${s.process.active ? ' disabled' : ''}></div>`).join('')}<div class="field"><div><label for="title-args">Title arguments</label><small>JSON array of strings, passed separately after --. Example: ["argument with spaces"].</small></div><textarea id="title-args" rows="3"${s.process.active ? ' disabled' : ''}>${e(JSON.stringify(s.config.launch.titleArgs))}</textarea></div></section>${configBar(s)}<section class="card"><div class="section-heading"><div><h2>ArgenLARP V2 · ${e(s.boot.appVersion)}</h2><p>Standalone Windows launcher · Tauri 2 · GPL-3.0-or-later</p></div><img src="${logo}" width="150" alt="ArgenLARP"></div><p class="muted">ArgenLARP uses its own runtime CLI, configuration schema and visual identity. Source attribution and third-party notices are included with the product. Includes Archivo by Omnibus-Type under the SIL Open Font License.</p><p class="muted">Automatic update distribution is not configured. Launcher and runtime versions are separate; ${e(s.runtimeVersion ?? 'runtime version has not been checked')}.</p><div class="row" style="margin-top:1rem">${action('source', 'Official repository ↗')}${action('releases', 'Official releases ↗')}${action('reset-preferences', 'Reset launcher preferences…', 'danger', s.process.active || !!s.busy)}</div><small>Preference reset keeps installation paths. Graphics reset is a separate action on the Graphics page.</small></section></div>`
-  return content.replace(
-    'Automatic update distribution is not configured.',
-    'Official release checks and verified package downloads are available on Updates.',
-  )
+    )}${(['streamBudget', 'cardBudget'] as const).map((k) => `<div class="field"><div><label for="launch-${k}">${k === 'streamBudget' ? 'Streamed memory budget' : 'Card memory budget'}</label><small>MiB · 1–1048576, or blank for runtime default. Caps memory; does not add capacity.</small></div><input type="number" id="launch-${k}" data-launch="${k}" min="1" max="1048576" step="1" value="${s.config.launch[k] ?? ''}"${s.process.active ? ' disabled' : ''}></div>`).join('')}<div class="field"><div><label for="title-args">Title arguments</label><small>JSON array of strings, passed separately after --. Example: ["argument with spaces"].</small></div><textarea id="title-args" rows="3"${s.process.active ? ' disabled' : ''}>${e(JSON.stringify(s.config.launch.titleArgs))}</textarea></div></section>${configBar(s)}<section class="card"><div class="section-heading"><div><h2>ArgenLARP V3 · ${e(s.boot.appVersion)}</h2><p>Standalone Windows launcher · Tauri 2 · GPL-3.0-or-later</p></div><img src="${logo}" width="150" alt="ArgenLARP"></div><p class="muted">ArgenLARP uses its own runtime CLI, configuration schema and visual identity. Source attribution and third-party notices are included with the product. Includes Archivo by Omnibus-Type under the SIL Open Font License.</p><p class="muted">Automatic update distribution is not configured. Launcher and runtime versions are separate; ${e(s.runtimeVersion ?? 'runtime version has not been checked')}.</p><div class="row" style="margin-top:1rem">${action('source', 'Official repository ↗')}${action('releases', 'Official releases ↗')}${action('reset-preferences', 'Reset launcher preferences…', 'danger', s.process.active || !!s.busy)}</div><small>Preference reset keeps installation paths. Graphics reset is a separate action on the Graphics page.</small></section></div>`
+  const languages = `<div class="field"><div><label for="pref-language">Launcher Language</label><small>Labels without a translation use English.</small></div><select id="pref-language" data-pref="language">${selection(
+    LAUNCHER_LANGUAGES.map(([code, label]) => [code, label]),
+    p.language,
+  )}</select></div>`
+  const retention = `<div class="field"><div><label for="launch-keptMipsMb">Texture Retention Cache Budget (MiB)</label><small>Blank uses the runtime budget. Zero disables retaining unused textures.</small></div><input type="number" id="launch-keptMipsMb" data-launch="keptMipsMb" min="0" max="1048576" step="1" value="${s.config.launch.keptMipsMb ?? ''}"${s.process.active ? ' disabled' : ''}></div>`
+  return content
+    .replace('<h2>Appearance & behavior</h2>', `<h2>Appearance & behavior</h2>${languages}`)
+    .replace(
+      '<div class="field"><div><label for="title-args">',
+      `${retention}<div class="field"><div><label for="title-args">`,
+    )
+    .replace(
+      'Automatic update distribution is not configured.',
+      'Official release checks and verified package downloads are available on Updates.',
+    )
 }
 
 function appearanceControls(s: AppState): string {

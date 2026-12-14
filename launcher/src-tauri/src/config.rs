@@ -11,6 +11,9 @@ use std::{
 
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
 pub const CONFIG_FILE: &str = "launcher-config.json";
+pub const GAME_LANGUAGES: &[&str] = &["auto", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES", "es-MX",
+    "pt-BR", "pt-PT", "ru-RU", "pl-PL", "ko-KR", "zh-CN", "zh-TW"];
+pub const LAUNCHER_LANGUAGES: &[&str] = &["en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko"];
 
 /// Read only: discovery never adopts or rewrites another launcher's settings.
 pub fn legacy_candidates() -> Vec<PathBuf> {
@@ -68,6 +71,10 @@ pub struct LaunchOptions {
     pub profile: String,
     pub console: String,
     pub skip_intro: bool,
+    pub auto_minimize: bool,
+    pub hide_pipeline_banner: bool,
+    pub game_language: String,
+    pub kept_mips_mb: Option<u64>,
     pub stream_budget: Option<u64>,
     pub card_budget: Option<u64>,
     pub perf_overlay: String,
@@ -78,6 +85,7 @@ pub struct LaunchOptions {
     pub dlss_preset: String,
     pub log_level: String,
     pub recording_mode: String,
+    pub preparation_mode: String,
     pub collect_telemetry: bool,
     pub title_args: Vec<String>,
     #[serde(flatten)]
@@ -89,6 +97,10 @@ impl Default for LaunchOptions {
             profile: "default".into(),
             console: "default".into(),
             skip_intro: false,
+            auto_minimize: true,
+            hide_pipeline_banner: false,
+            game_language: "auto".into(),
+            kept_mips_mb: None,
             stream_budget: None,
             card_budget: None,
             perf_overlay: "default".into(),
@@ -98,7 +110,8 @@ impl Default for LaunchOptions {
             fg_backend: "default".into(),
             dlss_preset: "default".into(),
             log_level: "info".into(),
-            recording_mode: "immediate".into(),
+            recording_mode: "default".into(),
+            preparation_mode: "balanced".into(),
             collect_telemetry: false,
             title_args: Vec::new(),
             extra: BTreeMap::new(),
@@ -109,6 +122,7 @@ impl Default for LaunchOptions {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
+    pub language: String,
     pub theme: String,
     pub scale: u16,
     pub close_behavior: String,
@@ -123,6 +137,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            language: "en".into(),
             theme: "celeste".into(),
             scale: 100,
             close_behavior: "ask".into(),
@@ -290,7 +305,7 @@ impl Config {
         // Separate VODKA data/cache from historical ArgenLARP caches and saves.
         let runtime_data = env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .map(|p| p.join("ArgenLARP/VODKA/0.5.4"))
+            .map(|p| p.join("ArgenLARP/VODKA/0.7.0"))
             .unwrap_or_else(|| base.join("runtime"));
         Self {
             paths: Paths {
@@ -369,7 +384,7 @@ impl Config {
         let needs_migration_backup = fs::read(&existing)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|value| value.get("integration").is_none());
+            .is_some_and(|value| value.get("integration") != Some(&serde_json::to_value(crate::vodka::Integration::default()).unwrap()));
         if existing.is_file() && (needs_migration_backup || Self::load(base).is_err()) {
             // Saving after a corrupt/unsupported configuration must leave the
             // original bytes recoverable, including saves from quick controls.
@@ -390,6 +405,17 @@ impl Config {
             "Unsupported VODKA integration schema or version"
         );
         crate::inherited::validate(&self.compatibility)?;
+        for path in [
+            &self.paths.game_dir, &self.paths.game_exe, &self.paths.larp_exe,
+            &self.paths.data_dir, &self.paths.cache_dir, &self.paths.controls,
+            &self.paths.shader_replace, &self.paths.pipeline_cache, &self.paths.dlss_dir,
+            &self.paths.fsr_dir, &self.paths.streamline_dir, &self.paths.sdl_dir,
+        ] {
+            supported_drive(path)?;
+        }
+        for key in ["bindings", "mfgUnlocker"] {
+            if let Some(value) = self.compatibility.get(key) { supported_drive(Path::new(value))?; }
+        }
         validate_shortcuts(&self.shortcuts)?;
         ensure!(
             self.graphics_profiles.len() <= 32,
@@ -432,6 +458,10 @@ impl Config {
             "Panel opacity must be 80–100 percent"
         );
         let o = &self.launch;
+        ensure!(["full", "balanced", "fast"].contains(&o.preparation_mode.as_str()), "Unknown preparation mode");
+        ensure!(GAME_LANGUAGES.contains(&o.game_language.as_str()), "Choose a supported game language");
+        ensure!(LAUNCHER_LANGUAGES.contains(&p.language.as_str()), "Choose a supported launcher language");
+        ensure!(o.kept_mips_mb.is_none_or(|v| v <= 1_048_576), "Texture retention must be 0–1048576 MiB");
         ensure!(
             profile_names().contains(&o.profile.as_str()),
             "Choose a supported launcher profile"
@@ -462,7 +492,7 @@ impl Config {
             "Choose a supported log level"
         );
         ensure!(
-            ["immediate", "deferred"].contains(&o.recording_mode.as_str()),
+            ["default", "immediate", "deferred"].contains(&o.recording_mode.as_str()),
             "Unknown recording mode"
         );
         ensure!(
@@ -598,6 +628,18 @@ fn migrate_legacy(value: &mut serde_json::Value) {
     let Some(root) = value.as_object_mut() else {
         return;
     };
+    if root.get("integration").is_some_and(|value| value == &serde_json::json!({
+        "configuration_schema": 1, "runtime_provider": "vodka", "runtime_version": "0.5.4",
+        "runtime_commit": "901ec6ca149c3440dbd732abfc98f64d00438ffe"
+    })) || root.get("integration").is_some_and(|value| value == &serde_json::json!({
+        "configuration_schema": 1, "runtime_provider": "vodka", "runtime_version": "0.6.0",
+        "runtime_commit": "88d765f726927340520885a15d95ec960cc3e2ce"
+    })) || root.get("integration").is_some_and(|value| value == &serde_json::json!({
+        "configuration_schema": 1, "runtime_provider": "vodka", "runtime_version": "0.7.0",
+        "runtime_commit": "ad61e45734ef790fe2de3f16e425eb566e48fc2d"
+    })) {
+        root.insert("integration".into(), serde_json::to_value(crate::vodka::Integration::default()).unwrap());
+    }
     let mut inherited = root
         .get("compatibility")
         .and_then(|v| v.as_object())
@@ -754,8 +796,27 @@ fn validate_pe(path: &Path) -> Result<()> {
 }
 
 pub fn absolute(path: &Path) -> Result<PathBuf> {
+    supported_drive(path)?;
     ensure!(path.is_absolute(), "Choose an absolute path");
     Ok(path.to_owned())
+}
+
+fn supported_drive(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    if !path.as_os_str().is_empty() {
+        use std::path::Prefix;
+        let drive = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter.to_ascii_uppercase()),
+                _ => None,
+            },
+            _ => None,
+        };
+        ensure!(path.is_absolute() && matches!(drive, Some(b'C' | b'D')), "Choose an absolute physical C: or D: path");
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
 }
 pub fn writable_dir(path: &Path) -> Result<PathBuf> {
     let path = absolute(path)?;
@@ -867,6 +928,38 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    #[cfg(windows)]
+    fn physical_drive_paths_roundtrip_and_aliases_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.paths.data_dir = PathBuf::from("C:/ArgenLARP data/Córdoba 漢字");
+        config.paths.cache_dir = PathBuf::from("D:/ArgenLARP cache");
+        config.save(dir.path()).unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap(), config);
+        let original = fs::read(dir.path().join(CONFIG_FILE)).unwrap();
+        for drive in ['R', 'S', 'E'] {
+            config.paths.cache_dir = PathBuf::from(format!("{drive}:/unsupported/cache"));
+            assert!(config.save(dir.path()).is_err());
+            assert!(absolute(&config.paths.cache_dir).is_err());
+            assert_eq!(fs::read(dir.path().join(CONFIG_FILE)).unwrap(), original);
+        }
+        assert!(supported_drive(Path::new(r"\\?\D:\ArgenLARP data")).is_ok());
+        assert!(supported_drive(Path::new(&format!(r"\\?\{}:\cache", 'R'))).is_err());
+        assert!(supported_drive(Path::new("C:relative-cache")).is_err());
+        assert!(supported_drive(Path::new(r"\relative-cache")).is_err());
+    }
+    #[test]
+    fn missing_optional_directory_fails_without_creating_or_replacing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing optional runtime");
+        let sentinel = dir.path().join("preserved.ini");
+        fs::write(&sentinel, b"original settings").unwrap();
+        assert!(validate_path("dlssDir", &missing).is_err());
+        assert!(!missing.exists());
+        assert_eq!(fs::read(sentinel).unwrap(), b"original settings");
+        assert!(validate_path("dlssDir", Path::new("")).is_ok());
+    }
+    #[test]
     fn legacy_import_is_explicit_bounded_and_never_rewrites_its_source() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join(CONFIG_FILE);
@@ -914,6 +1007,30 @@ mod tests {
         c.launch.card_budget = Some(0);
         assert!(c.save(dir.path()).is_err());
         assert_eq!(Config::load(dir.path()).unwrap().launch.card_budget, None);
+    }
+    #[test]
+    fn previous_pinned_integration_migrates_without_losing_profiles_paths_or_original_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = serde_json::to_value(Config::default()).unwrap();
+        old["integration"] = serde_json::json!({"configuration_schema":1,"runtime_provider":"vodka",
+            "runtime_version":"0.5.4","runtime_commit":"901ec6ca149c3440dbd732abfc98f64d00438ffe"});
+        old["paths"]["dataDir"] = "C:/retained/data".into();
+        old["launch"]["profile"] = "series-s-kbm".into();
+        old["future"] = serde_json::json!({"keep":true});
+        let original = serde_json::to_vec(&old).unwrap();
+        fs::write(dir.path().join(CONFIG_FILE), &original).unwrap();
+        let config = Config::load(dir.path()).unwrap();
+        assert_eq!(fs::read(dir.path().join(CONFIG_FILE)).unwrap(), original);
+        assert_eq!(config.paths.data_dir, Path::new("C:/retained/data"));
+        assert_eq!(config.launch.profile, "series-s-kbm");
+        assert_eq!(config.extra["future"]["keep"], true);
+        config.save(dir.path()).unwrap();
+        let backup = fs::read_dir(dir.path()).unwrap().flatten().find(|p| p.file_name().to_string_lossy().starts_with("launcher-config-recovery-")).unwrap();
+        assert_eq!(fs::read(backup.path()).unwrap(), original);
+        let mut bad = old;
+        bad["integration"]["runtime_commit"] = "unknown".into();
+        fs::write(dir.path().join(CONFIG_FILE), serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(Config::load(dir.path()).is_err());
     }
     #[test]
     fn preferences_migrate_and_shortcut_conflicts_are_rejected() {

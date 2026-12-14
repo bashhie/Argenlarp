@@ -1,0 +1,542 @@
+From 242696d804b17ec08583b835ff81b8794020bab2 Mon Sep 17 00:00:00 2001
+From: linniers-dev <nico.agustin.cba@gmail.com>
+Date: Fri, 11 Dec 2026 18:02:23 -0300
+Subject: [PATCH] perf: attribute profiled submission stages and
+ fence-completed GPU work
+
+---
+ crates/larp-gpu/src/cardzones.rs         |  27 ++-
+ crates/larp-gpu/src/nativeperf.rs        |  28 ++-
+ crates/larp-gpu/src/nativeperf/stages.rs | 231 +++++++++++++++++++++++
+ crates/larp-gpu/src/submitzones.rs       |  29 ++-
+ 4 files changed, 299 insertions(+), 16 deletions(-)
+ create mode 100644 crates/larp-gpu/src/nativeperf/stages.rs
+
+diff --git a/crates/larp-gpu/src/cardzones.rs b/crates/larp-gpu/src/cardzones.rs
+index 0ea5a7a..4f4ae0f 100644
+--- a/crates/larp-gpu/src/cardzones.rs
++++ b/crates/larp-gpu/src/cardzones.rs
+@@ -128,7 +128,14 @@ fn on() -> bool {
+ /// Whether a draw is marked by its pipeline and not by its targets.
+ #[inline(always)]
+ pub(crate) fn draws_by_pipeline() -> bool {
+-    times()
++    reporting()
++}
++
++/// The existing named-work report is also available to an explicit profiling
++/// capture. Keep `times()`'s environment semantics unchanged for other modules.
++#[inline(always)]
++fn reporting() -> bool {
++    times() || crate::nativeperf::gpu()
+ }
+ 
+ /// Marks a list keeps: one timestamp each and one at the close. By
+@@ -148,7 +155,7 @@ static FRAMES: AtomicU64 = AtomicU64::new(0);
+ /// At each frame presented.
+ #[inline(always)]
+ pub(crate) fn frame() {
+-    if times() {
++    if reporting() {
+         FRAMES.fetch_add(1, Ordering::Relaxed);
+     }
+ }
+@@ -340,7 +347,7 @@ fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList) {
+     // One close in so many measures what the read-back takes: the same
+     // read-back first, into the buffer's second half, and a timestamp
+     // behind it. The read-back that counts then takes that timestamp too.
+-    let probed = times() && PROBES.fetch_add(1, Ordering::Relaxed) % PROBE_EVERY == 0;
++    let probed = reporting() && PROBES.fetch_add(1, Ordering::Relaxed) % PROBE_EVERY == 0;
+     // SAFETY: an open list, its own heap and read-back buffer.
+     unsafe {
+         list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, count);
+@@ -465,7 +472,7 @@ static WAITS: [AtomicU8; 2] = [const { AtomicU8::new(0) }; 2];
+ /// Host queue `queue` was told to make the wait `what` (a `WAIT_`): the
+ /// next submission sent to it stands behind it. With the sums on only.
+ pub(crate) fn behind(queue: usize, what: u8) {
+-    if times() {
++    if reporting() {
+         WAITS[queue].fetch_or(what, Ordering::Relaxed);
+     }
+ }
+@@ -672,15 +679,19 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
+     // into; the run is over.
+     let t = unsafe { std::slice::from_raw_parts(stamps.at, m.closed + usize::from(m.probed)) };
+     if crate::nativeperf::gpu() {
++        let mut breakdown = crate::nativeperf::stages::GpuBreakdown::default();
++        for (i, mark) in m.marks.iter().enumerate() {
++            breakdown.add(&mark.name, t[i], t[i + 1]);
++        }
+         let rt_ticks = m.marks.iter().enumerate()
+             .filter(|(_, mark)| mark.name == "layer: ray-tracing structure builds")
+             .map(|(i, _)| t[i + 1].saturating_sub(t[i])).sum();
+         crate::nativeperf::landed(crate::nativeperf::GpuSpan {
+             queue, submission: sent.submission, sent_gpu: sent.clock,
+-            start: t[0], end: t[m.closed - 1], rt_ticks, marks: m.marks.len(),
++            start: t[0], end: t[m.closed - 1], rt_ticks, marks: m.marks.len(), breakdown,
+         });
+     }
+-    if times() {
++    if reporting() {
+         sum(queue, &m.marks, t);
+         // The list's end: its close, or behind the read-back a close that
+         // measured it took first, so that the time to the next list holds
+@@ -879,7 +890,7 @@ fn between(queue: usize, late: u64) -> Gaps {
+ /// summed over all pipelines by the program of their last stage, the
+ /// heaviest thirty.
+ pub(crate) fn report() {
+-    if !times() {
++    if !reporting() {
+         return;
+     }
+     let frames = FRAMES.swap(0, Ordering::Relaxed).max(1) as f64;
+@@ -1022,7 +1033,7 @@ pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
+             .collect()
+     });
+     match names.get(hash) {
+-        Some(name) if times() => Cow::Owned(format!("{name} [{stage} {hash}]")),
++        Some(name) if reporting() => Cow::Owned(format!("{name} [{stage} {hash}]")),
+         Some(name) => Cow::Owned(name.clone()),
+         None => Cow::Owned(format!("{stage} {hash}")),
+     }
+diff --git a/crates/larp-gpu/src/nativeperf.rs b/crates/larp-gpu/src/nativeperf.rs
+index 092a554..90ab2df 100644
+--- a/crates/larp-gpu/src/nativeperf.rs
++++ b/crates/larp-gpu/src/nativeperf.rs
+@@ -20,6 +20,8 @@ use std::sync::{Mutex, OnceLock};
+ use std::thread::JoinHandle;
+ use std::time::{Duration, Instant};
+ 
++pub(crate) mod stages;
++
+ static ACTIVE: AtomicBool = AtomicBool::new(false);
+ static GPU: AtomicBool = AtomicBool::new(false);
+ static LOST: AtomicU64 = AtomicU64::new(0);
+@@ -104,6 +106,7 @@ pub(crate) struct GpuSpan {
+     pub end: u64,
+     pub rt_ticks: u64,
+     pub marks: usize,
++    pub breakdown: stages::GpuBreakdown,
+ }
+ 
+ enum Event {
+@@ -311,6 +314,8 @@ struct Files {
+     gpu: BufWriter<File>,
+     memory: BufWriter<File>,
+     clocks: BufWriter<File>,
++    cpu_stages: BufWriter<File>,
++    gpu_stages: BufWriter<File>,
+ }
+ 
+ impl Files {
+@@ -327,6 +332,8 @@ impl Files {
+             gpu: make("gpu-spans.csv")?,
+             memory: make("memory.csv")?,
+             clocks: make("clocks.csv")?,
++            cpu_stages: make("cpu-stages.csv")?,
++            gpu_stages: make("gpu-stages.csv")?,
+         };
+         writeln!(
+             files.frames,
+@@ -341,6 +348,10 @@ impl Files {
+             "qpc,working_set_bytes,private_bytes,physical_total_bytes,physical_available_bytes,commit_limit_bytes,commit_available_bytes,local_budget_bytes,local_used_bytes,nonlocal_budget_bytes,nonlocal_used_bytes"
+         )?;
+         writeln!(files.clocks, "queue,gpu_ticks,qpc_ticks,gpu_frequency")?;
++        writeln!(files.cpu_stages, "qpc,stage,work_ticks_total,segments_total,max_segment_ticks")?;
++        write!(files.gpu_stages, "queue,submission,start_gpu,end_gpu,invalid_intervals")?;
++        for stage in stages::GPU_NAMES { write!(files.gpu_stages, ",{stage}_ticks")?; }
++        writeln!(files.gpu_stages)?;
+         Ok(files)
+     }
+ 
+@@ -348,7 +359,9 @@ impl Files {
+         self.frames.flush()?;
+         self.gpu.flush()?;
+         self.memory.flush()?;
+-        self.clocks.flush()
++        self.clocks.flush()?;
++        self.cpu_stages.flush()?;
++        self.gpu_stages.flush()
+     }
+ }
+ 
+@@ -404,6 +417,7 @@ fn memory(files: &mut Files) -> io::Result<()> {
+             }
+         }
+     }
++    if gpu() { stages::write_cpu(&mut files.cpu_stages)?; }
+     Ok(())
+ }
+ 
+@@ -463,6 +477,10 @@ fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::
+                     s.marks,
+                     qpc()
+                 )?;
++                write!(files.gpu_stages, "{},{},{},{},{}", s.queue, s.submission,
++                    s.start, s.end, s.breakdown.invalid_intervals)?;
++                for ticks in s.breakdown.ticks { write!(files.gpu_stages, ",{ticks}")?; }
++                writeln!(files.gpu_stages)?;
+             }
+             Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+             Err(mpsc::RecvTimeoutError::Timeout) => {}
+@@ -475,11 +493,12 @@ fn write_capture(mut files: Files, receiver: Receiver<Event>, gpu: bool) -> io::
+             last_sample = Instant::now();
+         }
+     }
++    if gpu { stages::write_cpu(&mut files.cpu_stages)?; }
+     files.flush()?;
+     let dropped = LOST.load(Relaxed);
+     let process_id = std::process::id();
+     let metadata = format!(
+-        "{{\n  \"schema\": \"argenlarp-native-perf@1\",\n  \"process_id\": {process_id},\n  \"qpc_frequency\": {frequency},\n  \"gpu_timestamps\": {gpu},\n  \"dropped_records\": {dropped},\n  \"normal_shutdown\": true,\n  \"render_size_source\": \"upscaler_dispatch_per_present\",\n  \"cpu_prepare_is_cumulative_work\": true\n}}\n"
++        "{{\n  \"schema\": \"argenlarp-native-perf@1\",\n  \"process_id\": {process_id},\n  \"qpc_frequency\": {frequency},\n  \"gpu_timestamps\": {gpu},\n  \"stage_attribution\": {gpu},\n  \"dropped_records\": {dropped},\n  \"normal_shutdown\": true,\n  \"render_size_source\": \"upscaler_dispatch_per_present\",\n  \"cpu_prepare_is_cumulative_work\": true\n}}\n"
+     );
+     fs::write(files.directory.join("capture.json"), metadata)?;
+     fs::remove_file(files.directory.join("INCOMPLETE"))?;
+@@ -567,7 +586,8 @@ mod tests {
+                     start: 120,
+                     end: 150,
+                     rt_ticks: 20,
+-                    marks: 2
++                    marks: 2,
++                    breakdown: stages::GpuBreakdown::default(),
+                 }))
+                 .is_ok()
+         );
+@@ -592,6 +612,8 @@ mod tests {
+             "frames.csv",
+             "memory.csv",
+             "clocks.csv",
++            "cpu-stages.csv",
++            "gpu-stages.csv",
+             "capture.json",
+         ] {
+             fs::remove_file(root.join(name)).unwrap();
+diff --git a/crates/larp-gpu/src/nativeperf/stages.rs b/crates/larp-gpu/src/nativeperf/stages.rs
+new file mode 100644
+index 0000000..6902239
+--- /dev/null
++++ b/crates/larp-gpu/src/nativeperf/stages.rs
+@@ -0,0 +1,231 @@
++//! Stage attribution for explicit GPU profiling captures only. CPU intervals
++//! are exclusive on each thread; parallel threads must not be added as wall time.
++//! GPU intervals retain the existing bottom-of-pipe query boundaries. Their
++//! names describe the recorded work, not isolated shader or hardware-unit cost.
++
++use std::cell::RefCell;
++use std::io::{self, Write};
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++
++pub(crate) const CPU_NAMES: [&str; 29] = [
++    "Lock",
++    "Plan",
++    "Blocked",
++    "Sweep",
++    "Begin",
++    "AskOnce",
++    "Steps",
++    "Preludes",
++    "Flush",
++    "Snapshots",
++    "PiecesSend",
++    "TextureSend",
++    "SmallSend",
++    "CardBefore",
++    "Execute",
++    "After",
++    "Sync",
++    "Queue",
++    "Join",
++    "Most",
++    "Land",
++    "Release",
++    "Present",
++    "Signal",
++    "Wait",
++    "FrameWait",
++    "WaitLandings",
++    "WaitLock",
++    "HostCall",
++];
++pub(crate) const CPU_PLACES: usize = 26;
++
++struct Counter {
++    ticks: AtomicU64,
++    segments: AtomicU64,
++    longest: AtomicU64,
++}
++
++static CPU: [Counter; CPU_NAMES.len()] = [const {
++    Counter {
++        ticks: AtomicU64::new(0),
++        segments: AtomicU64::new(0),
++        longest: AtomicU64::new(0),
++    }
++}; CPU_NAMES.len()];
++
++#[derive(Default)]
++struct Timeline(Option<(usize, u64)>);
++
++impl Timeline {
++    fn switch(&mut self, next: Option<usize>, now: u64) -> (Option<usize>, Option<(usize, u64)>) {
++        let previous = std::mem::replace(&mut self.0, next.map(|stage| (stage, now)));
++        (
++            previous.map(|(stage, _)| stage),
++            previous.map(|(stage, start)| (stage, now.saturating_sub(start))),
++        )
++    }
++}
++
++thread_local! {
++    static CURRENT: RefCell<Timeline> = const { RefCell::new(Timeline(None)) };
++}
++
++fn switch(next: Option<usize>) -> Option<usize> {
++    let (outer, elapsed) =
++        CURRENT.with(|timeline| timeline.borrow_mut().switch(next, super::qpc()));
++    if let Some((stage, ticks)) = elapsed {
++        let counter = &CPU[stage];
++        counter.ticks.fetch_add(ticks, Relaxed);
++        counter.segments.fetch_add(1, Relaxed);
++        counter.longest.fetch_max(ticks, Relaxed);
++    }
++    outer
++}
++
++#[must_use]
++pub(crate) struct CpuScope {
++    enabled: bool,
++    outer: Option<usize>,
++    _thread: std::marker::PhantomData<*mut ()>,
++}
++
++impl CpuScope {
++    pub(crate) fn begin(stage: usize) -> Self {
++        let enabled = super::gpu();
++        let outer = if enabled { switch(Some(stage)) } else { None };
++        Self {
++            enabled,
++            outer,
++            _thread: std::marker::PhantomData,
++        }
++    }
++}
++
++impl Drop for CpuScope {
++    fn drop(&mut self) {
++        if self.enabled {
++            switch(self.outer);
++        }
++    }
++}
++
++pub(crate) fn advance(stage: usize) {
++    if super::gpu() {
++        // `to` changes an existing place; it must never start an unscoped timer.
++        if CURRENT.with(|timeline| timeline.borrow().0.is_some()) {
++            switch(Some(stage));
++        }
++    }
++}
++
++pub(super) fn write_cpu(output: &mut impl Write) -> io::Result<()> {
++    let now = super::qpc();
++    for (stage, counter) in CPU_NAMES.iter().zip(&CPU) {
++        writeln!(
++            output,
++            "{now},{stage},{},{},{}",
++            counter.ticks.load(Relaxed),
++            counter.segments.load(Relaxed),
++            counter.longest.load(Relaxed)
++        )?;
++    }
++    Ok(())
++}
++
++pub(crate) const GPU_NAMES: [&str; 10] = [
++    "draws",
++    "compute",
++    "rt_build",
++    "ray_reconstruction",
++    "upscale",
++    "copies",
++    "prelude",
++    "present",
++    "other_layer",
++    "before_work",
++];
++
++pub(crate) fn gpu_category(name: &str) -> usize {
++    if name.starts_with("draws") {
++        0
++    } else if name.starts_with("compute ") || name == "dispatches" {
++        1
++    } else if name == "layer: ray-tracing structure builds" {
++        2
++    } else if name == "layer: DLSS Ray Reconstruction" {
++        3
++    } else if name.contains("upscale") || name == "layer: upscaler (XeSS)" {
++        4
++    } else if name.contains("present") {
++        7
++    } else if name.contains("cop") || name.contains("upload") || name.contains("refresh") {
++        5
++    } else if name.contains("prelude") {
++        6
++    } else if name.starts_with("layer:") {
++        8
++    } else {
++        9
++    }
++}
++
++#[derive(Clone, Copy, Default)]
++pub(crate) struct GpuBreakdown {
++    pub ticks: [u64; GPU_NAMES.len()],
++    pub invalid_intervals: u32,
++}
++
++impl GpuBreakdown {
++    pub(crate) fn add(&mut self, name: &str, begin: u64, end: u64) {
++        if let Some(ticks) = end.checked_sub(begin) {
++            self.ticks[gpu_category(name)] += ticks;
++        } else {
++            self.invalid_intervals += 1;
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn nested_cpu_work_is_exclusive_and_restores_the_interrupted_stage() {
++        let mut timeline = Timeline::default();
++        assert_eq!(timeline.switch(Some(0), 100), (None, None));
++        let (outer, segment) = timeline.switch(Some(1), 110);
++        assert_eq!(outer, Some(0));
++        assert_eq!(segment, Some((0, 10)));
++        assert_eq!(timeline.switch(Some(2), 140).1, Some((1, 30)));
++        assert_eq!(timeline.switch(outer, 150).1, Some((2, 10)));
++        assert_eq!(timeline.switch(None, 170).1, Some((0, 20)));
++        assert!(timeline.0.is_none());
++        // 10 + 30 + 10 + 20 = 70 ticks, not the inclusive 110 ticks.
++    }
++
++    #[test]
++    fn graphics_compute_rr_and_rt_build_are_kept_separate() {
++        let mut breakdown = GpuBreakdown::default();
++        for (name, from, to) in [
++            ("draws 1120x624, 1 target", 100, 120),
++            ("compute 0123456789abcdef", 120, 130),
++            ("layer: ray-tracing structure builds", 130, 160),
++            ("layer: DLSS Ray Reconstruction", 160, 200),
++            ("layer: DLSS upscale", 200, 205),
++            ("layer: position copies for the builds", 205, 210),
++        ] {
++            breakdown.add(name, from, to);
++        }
++        assert_eq!(breakdown.ticks, [20, 10, 30, 40, 5, 5, 0, 0, 0, 0]);
++        assert_eq!(breakdown.ticks.iter().sum::<u64>(), 110);
++    }
++
++    #[test]
++    fn reversed_gpu_queries_are_reported_instead_of_becoming_huge_durations() {
++        let mut breakdown = GpuBreakdown::default();
++        breakdown.add("compute test", 200, 100);
++        assert_eq!(breakdown.invalid_intervals, 1);
++        assert_eq!(breakdown.ticks, [0; GPU_NAMES.len()]);
++    }
++}
+diff --git a/crates/larp-gpu/src/submitzones.rs b/crates/larp-gpu/src/submitzones.rs
+index 68914b8..4f874b3 100644
+--- a/crates/larp-gpu/src/submitzones.rs
++++ b/crates/larp-gpu/src/submitzones.rs
+@@ -17,6 +17,7 @@ use larp_tracy::Zone;
+ 
+ /// A place or stage that has a zone.
+ #[derive(Clone, Copy)]
++#[repr(usize)]
+ pub(crate) enum Place {
+     // `Host::submit`, stage by stage.
+     /// Waiting for the submission lock.
+@@ -74,6 +75,7 @@ pub(crate) enum Place {
+ 
+ /// A wait or host call inside a place ([`within`]).
+ #[derive(Clone, Copy)]
++#[repr(usize)]
+ pub(crate) enum Kind {
+     /// Waiting for flights to land, or for the card.
+     Landings,
+@@ -129,26 +131,29 @@ fn of(place: Place) -> Zone {
+ pub(crate) struct Opened {
+     zone: Option<Zone>,
+     outer: Option<Zone>,
++    _cpu: crate::nativeperf::stages::CpuScope,
+ }
+ 
+ /// In `place` until the guard goes.
+ pub(crate) fn enter(place: Place) -> Opened {
++    let cpu = crate::nativeperf::stages::CpuScope::begin(place as usize);
+     if !larp_tracy::ON {
+-        return Opened { zone: None, outer: None };
++        return Opened { zone: None, outer: None, _cpu: cpu };
+     }
+     let zone = of(place);
+     let outer = STAGE.with(|s| s.take());
+-    Opened { zone: Some(zone), outer }
++    Opened { zone: Some(zone), outer, _cpu: cpu }
+ }
+ 
+ /// `Host::submit` until the guard goes: its first stage is the lock.
+ pub(crate) fn submission() -> Opened {
++    let cpu = crate::nativeperf::stages::CpuScope::begin(Place::Lock as usize);
+     if !larp_tracy::ON {
+-        return Opened { zone: None, outer: None };
++        return Opened { zone: None, outer: None, _cpu: cpu };
+     }
+     let zone = larp_tracy::zone!("submission");
+     let outer = STAGE.with(|s| s.replace(Some(of(Place::Lock))));
+-    Opened { zone: Some(zone), outer }
++    Opened { zone: Some(zone), outer, _cpu: cpu }
+ }
+ 
+ impl Drop for Opened {
+@@ -167,6 +172,7 @@ impl Drop for Opened {
+ 
+ /// The next stage of a submission (or the next part of a place).
+ pub(crate) fn to(place: Place) {
++    crate::nativeperf::stages::advance(place as usize);
+     if !larp_tracy::ON {
+         return;
+     }
+@@ -176,7 +182,17 @@ pub(crate) fn to(place: Place) {
+ }
+ 
+ /// A wait or host call, a zone until it goes.
+-pub(crate) fn within(kind: Kind) -> Zone {
++pub(crate) struct Within {
++    _zone: Zone,
++    _cpu: crate::nativeperf::stages::CpuScope,
++}
++
++pub(crate) fn within(kind: Kind) -> Within {
++    let cpu = crate::nativeperf::stages::CpuScope::begin(crate::nativeperf::stages::CPU_PLACES + kind as usize);
++    Within { _zone: within_zone(kind), _cpu: cpu }
++}
++
++fn within_zone(kind: Kind) -> Zone {
+     use larp_tracy::location as at;
+     if !larp_tracy::connected() {
+         return Zone::off();
+@@ -193,3 +209,6 @@ pub(crate) fn host<R>(f: impl FnOnce() -> R) -> R {
+     let _host = within(Kind::Host);
+     f()
+ }
++
++const _: () = assert!(Place::FrameWait as usize + 1 == crate::nativeperf::stages::CPU_PLACES);
++const _: () = assert!(crate::nativeperf::stages::CPU_PLACES + Kind::Host as usize + 1 == crate::nativeperf::stages::CPU_NAMES.len());
+-- 
+2.42.0.windows.2
+

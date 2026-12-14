@@ -15,7 +15,7 @@ export const pathFields: {
   },
   {
     key: 'larpExe',
-    label: 'VODKA runtime',
+    label: 'ArgenLARP runtime',
     help: 'Select the ArgenLARP installation containing runtime/argenlarp.exe and runtime-manifest.json.',
     directory: true,
   },
@@ -95,11 +95,22 @@ export const launchSelects: {
   options: [string, string][]
 }[] = [
   {
+    key: 'preparationMode',
+    label: 'Pipeline preparation',
+    help: 'Full prepares the maximum useful workload; Balanced prioritizes compute and previously drawn graphics; Fast translates only. Memory limits still apply.',
+    options: [
+      ['balanced', 'Balanced'],
+      ['full', 'Full'],
+      ['fast', 'Fast'],
+    ],
+  },
+  {
     key: 'recordingMode',
     label: 'Command recording',
-    help: 'VODKA manages its command recording. The legacy Deferred extension is unavailable and blocks launch.',
+    help: 'Choose the runtime default, record directly, or prepare command lists on worker threads.',
     options: [
-      ['immediate', 'Immediate (default)'],
+      ['default', 'Runtime default'],
+      ['immediate', 'Immediate'],
       ['deferred', 'Deferred (experimental)'],
     ],
   },
@@ -179,12 +190,43 @@ export const launchSelects: {
       ['debug', 'Debug'],
     ],
   },
+  {
+    key: 'gameLanguage',
+    label: 'Game Language',
+    help: 'Choose the game text and subtitle language. System Default follows Windows.',
+    options: [
+      ['auto', 'System Default'],
+      ['en-US', 'English'],
+      ['fr-FR', 'Français'],
+      ['de-DE', 'Deutsch'],
+      ['it-IT', 'Italiano'],
+      ['es-ES', 'Español (España)'],
+      ['es-MX', 'Español (Latinoamérica)'],
+      ['pt-BR', 'Português (Brasil)'],
+      ['pt-PT', 'Português (Portugal)'],
+      ['ru-RU', 'Русский'],
+      ['pl-PL', 'Polski'],
+      ['ko-KR', '한국어'],
+      ['zh-CN', '简体中文'],
+      ['zh-TW', '繁體中文'],
+    ],
+  },
 ]
 export const launchToggles: { key: keyof LaunchOptions; label: string; help: string }[] = [
   {
+    key: 'autoMinimize',
+    label: 'Minimize Launcher While Playing',
+    help: 'Minimize after the game window starts; restore when the game exits.',
+  },
+  {
+    key: 'hidePipelineBanner',
+    label: 'Hide Compiling Pipelines Banner',
+    help: 'Hide compilation progress while background preparation continues.',
+  },
+  {
     key: 'collectTelemetry',
     label: 'Collect runtime CSV telemetry',
-    help: 'Unavailable in this VODKA-derived build. Keep off; native F9 and runtime logs provide diagnostics.',
+    help: 'Record source frames and memory in a new session folder. GPU profiling stays off.',
   },
   {
     key: 'skipIntro',
